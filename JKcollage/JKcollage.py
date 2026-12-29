@@ -5,6 +5,7 @@ import PIL.ImageDraw
 import PIL.ImageFont
 import glob
 import random
+import tempfile
 from pulp import *
 from pulp import LpSolveStatus
 
@@ -76,6 +77,8 @@ def PuLP_method(pics, W):
     height_upper_bound = 0
     row_width = 0
     row_height = 0
+    initial_x = []
+    initial_y = []
     for image_width, image_height in zip(w, h):
         if image_width > W:
             raise ValueError('image width exceeds the collage width')
@@ -83,6 +86,8 @@ def PuLP_method(pics, W):
             height_upper_bound += row_height
             row_width = 0
             row_height = 0
+        initial_x.append(row_width)
+        initial_y.append(height_upper_bound)
         row_width += image_width
         row_height = max(row_height, image_height)
     height_upper_bound += row_height
@@ -112,8 +117,24 @@ def PuLP_method(pics, W):
     ]
     print('PuLP variables created; adding packing constraints...', flush=True)
     H = m.add_variable('H', cat = 'Integer', upBound = height_upper_bound)
+    H.setInitialValue(height_upper_bound)
     m += H
     progress_interval = max(1, N // 10)
+    for i in range(N):
+        x[i].setInitialValue(initial_x[i])
+        y[i].setInitialValue(initial_y[i])
+        for j in range(N):
+            u[i][j].setInitialValue(0)
+            v[i][j].setInitialValue(0)
+            if i < j:
+                if initial_x[i] + w[i] <= initial_x[j]:
+                    u[i][j].setInitialValue(1)
+                elif initial_x[j] + w[j] <= initial_x[i]:
+                    u[j][i].setInitialValue(1)
+                elif initial_y[i] + h[i] <= initial_y[j]:
+                    v[i][j].setInitialValue(1)
+                else:
+                    v[j][i].setInitialValue(1)
     for i in range(N):
         for j in range(N):
             m += x[i] + w[i] <= x[j] + W * (1-u[i][j])
@@ -126,7 +147,9 @@ def PuLP_method(pics, W):
         m += x[i] <= W-w[i]
         m += y[i] <= H-h[i]
     print('Starting PuLP solver...', flush=True)
-    solve_stats = m.solve()
+    with tempfile.TemporaryDirectory(prefix='JKcollage-pulp-') as solver_dir:
+        m.name = os.path.join(solver_dir, 'model')
+        solve_stats = m.solve(solver=COIN_CMD(warmStart=True, keepFiles=True))
     if not solve_stats.has_solution:
         raise RuntimeError(
             'PuLP did not find a feasible packing (solver status: {}).'.format(
