@@ -234,6 +234,13 @@ def title(text, font, size):
         text = text, fill = 'black', font = font)
     return im
 
+def find_image_files(folders, recursive=False):
+    image_files = []
+    for folder in folders:
+        pattern = os.path.join(folder, '**', '*.jpg') if recursive else os.path.join(folder, '*.jpg')
+        image_files.extend(glob.glob(pattern, recursive=recursive))
+    return image_files
+
 if __name__=='__main__':
     import argparse
     parser = argparse.ArgumentParser(prog = 'JKcollage',
@@ -275,12 +282,8 @@ if __name__=='__main__':
     if not 0.0 <= args.area_tol < 1.0:
         parser.error('--area_tol must be in the range [0, 1)')
     pics = []
-    for f in args.folders:
-        pattern = os.path.join(f, '**', '*.jpg') if args.recursive else os.path.join(f, '*.jpg')
-        pics.extend(
-            JK(PIL.Image.open(image_path))
-            for image_path in glob.glob(pattern, recursive=args.recursive)
-        )
+    for image_path in find_image_files(args.folders, args.recursive):
+        pics.append(JK(PIL.Image.open(image_path)))
     if args.image_num is not None:
         pics = [pics[i] for i in range(args.image_num)]
     if args.title:

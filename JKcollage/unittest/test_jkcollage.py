@@ -1,0 +1,72 @@
+import os
+import tempfile
+import unittest
+
+from JKcollage.JKcollage import PuLP_method, find_image_files, norm
+
+
+class TestFindImageFiles(unittest.TestCase):
+    def test_recursive_search_includes_nested_jpg_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            nested = os.path.join(root, 'nested')
+            os.makedirs(nested)
+            direct_file = os.path.join(root, 'direct.jpg')
+            nested_file = os.path.join(nested, 'nested.jpg')
+            open(direct_file, 'w').close()
+            open(nested_file, 'w').close()
+
+            direct_matches = find_image_files([root])
+            recursive_matches = find_image_files([root], recursive=True)
+
+            self.assertEqual(set(direct_matches), {direct_file})
+            self.assertEqual(set(recursive_matches), {direct_file, nested_file})
+
+
+class TestNorm(unittest.TestCase):
+    def test_area_tolerance_scales_the_normalized_size(self):
+        class Picture:
+            w = 100
+            h = 100
+            type = 3
+
+            def resize(self):
+                pass
+
+        picture = Picture()
+        unit_width = norm([picture], 100, area_tol=0.25)
+
+        self.assertEqual(unit_width, 43)
+        self.assertEqual((picture.w, picture.h), (86, 86))
+
+
+class TestPuLPMethod(unittest.TestCase):
+    def test_vertical_packing_can_exceed_container_width(self):
+        class Picture:
+            def __init__(self):
+                self.w = 6
+                self.h = 6
+                self.x = 0
+                self.y = 0
+
+        pictures, height = PuLP_method([Picture(), Picture()], 10)
+
+        self.assertEqual(height, 12)
+        self.assertEqual({(picture.x, picture.y) for picture in pictures}, {(0, 0), (0, 6)})
+        self.assertTrue(
+            all(
+                isinstance(picture.x, int) and isinstance(picture.y, int)
+                for picture in pictures
+            )
+        )
+
+    def test_rejects_an_image_wider_than_the_container(self):
+        class Picture:
+            w = 11
+            h = 6
+
+        with self.assertRaisesRegex(ValueError, 'image width exceeds'):
+            PuLP_method([Picture()], 10)
+
+
+if __name__ == '__main__':
+    unittest.main()
