@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 source_file = Path(__file__).resolve().parents[1] / 'JKcollage.py'
 spec = importlib.util.spec_from_file_location('jkcollage_module', source_file)
@@ -14,6 +15,7 @@ spec.loader.exec_module(jkcollage)
 PuLP_method = jkcollage.PuLP_method
 find_image_files = jkcollage.find_image_files
 norm = jkcollage.norm
+title = jkcollage.title
 
 
 class TestFindImageFiles(unittest.TestCase):
@@ -48,6 +50,17 @@ class TestNorm(unittest.TestCase):
 
         self.assertEqual(unit_width, 43)
         self.assertEqual((picture.w, picture.h), (86, 86))
+
+
+class TestTitle(unittest.TestCase):
+    def test_title_renders_using_the_font_bounding_box(self):
+        font = jkcollage.PIL.ImageFont.load_default()
+        with mock.patch.object(jkcollage.PIL.ImageFont, 'truetype', return_value=font):
+            image = title('Namco Arcade Classics', 'unused-font-path', 24)
+
+        self.assertEqual(image.mode, 'RGB')
+        self.assertGreater(image.width, 0)
+        self.assertGreater(image.height, 0)
 
 
 class TestPuLPMethod(unittest.TestCase):

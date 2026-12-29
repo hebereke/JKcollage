@@ -250,7 +250,9 @@ def title(text, font, size):
     # text box width and height
     im0 = PIL.Image.new('RGB', (0, 0), 'white')
     draw0 = PIL.ImageDraw.Draw(im0)
-    text_width, text_height = draw0.textsize(text, font = font)
+    text_left, text_top, text_right, text_bottom = draw0.textbbox((0, 0), text, font = font)
+    text_width = text_right - text_left
+    text_height = text_bottom - text_top
     # title box
     box_width = int(math.floor(1.5 * text_width))
     box_height = int(math.floor(1.5 * text_height))
@@ -258,8 +260,11 @@ def title(text, font, size):
     draw = PIL.ImageDraw.Draw(im)
     draw.rectangle((0, 0, box_width, box_height), \
         fill = 'white', outline = 'black', width=2)
-    text_width, text_height = draw.textsize(text, font = font)
-    draw.text(((box_width - text_width)/2.0, (box_height - text_height)/2.0),\
+    text_position = (
+        (box_width - text_width) / 2.0 - text_left,
+        (box_height - text_height) / 2.0 - text_top,
+    )
+    draw.text(text_position,\
         text = text, fill = 'black', font = font)
     return im
 
