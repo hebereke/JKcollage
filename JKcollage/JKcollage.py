@@ -70,6 +70,7 @@ def norm(pics, W, area_tol=0.0, keep_aspect=False, reserved_area=0.0):
 ## PuLP base solver
 def PuLP_method(pics, W):
     N = len(pics)
+    print('Building PuLP model for {} pictures...'.format(N), flush=True)
     w = [p.w for p in pics]
     h = [p.h for p in pics]
     height_upper_bound = 0
@@ -109,17 +110,22 @@ def PuLP_method(pics, W):
         ]
         for i in range(N)
     ]
+    print('PuLP variables created; adding packing constraints...', flush=True)
     H = m.add_variable('H', cat = 'Integer', upBound = height_upper_bound)
     m += H
+    progress_interval = max(1, N // 10)
     for i in range(N):
         for j in range(N):
             m += x[i] + w[i] <= x[j] + W * (1-u[i][j])
             m += y[i] + h[i] <= y[j] + height_upper_bound * (1-v[i][j])
             if i < j:
                 m += u[i][j] + u[j][i] + v[i][j] + v[j][i] >= 1
+        if (i + 1) % progress_interval == 0 or i + 1 == N:
+            print('Added constraints for {}/{} pictures'.format(i + 1, N), flush=True)
     for i in range(N):
         m += x[i] <= W-w[i]
         m += y[i] <= H-h[i]
+    print('Starting PuLP solver...', flush=True)
     solve_stats = m.solve()
     if not solve_stats.has_solution:
         raise RuntimeError(
