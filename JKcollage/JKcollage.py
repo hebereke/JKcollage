@@ -69,7 +69,9 @@ def norm(pics, W, area_tol=0.0, keep_aspect=False, reserved_area=0.0):
     return unit_width
 
 ## PuLP base solver
-def PuLP_method(pics, W):
+def PuLP_method(pics, W, time_limit=0.0):
+    if not math.isfinite(time_limit) or time_limit < 0:
+        raise ValueError('time limit must be a finite, non-negative number of seconds')
     N = len(pics)
     print('Building PuLP model for {} pictures...'.format(N), flush=True)
     w = [p.w for p in pics]
@@ -149,7 +151,14 @@ def PuLP_method(pics, W):
     print('Starting PuLP solver...', flush=True)
     with tempfile.TemporaryDirectory(prefix='JKcollage-pulp-') as solver_dir:
         m.name = os.path.join(solver_dir, 'model')
-        solve_stats = m.solve(solver=COIN_CMD(warmStart=True, keepFiles=True))
+        solver_time_limit = time_limit if time_limit > 0 else None
+        solve_stats = m.solve(
+            solver=COIN_CMD(
+                warmStart=True,
+                keepFiles=True,
+                timeLimit=solver_time_limit,
+            )
+        )
     if not solve_stats.has_solution:
         raise RuntimeError(
             'PuLP did not find a feasible packing (solver status: {}).'.format(
@@ -301,6 +310,9 @@ if __name__=='__main__':
         help = 'keep original image aspect ratio', action = 'store_true')
     parser.add_argument('--method',\
         help = 'specify packing method [PuLP, BL]', default = 'BL')
+    parser.add_argument('--time_limit',\
+        help = 'maximum PuLP solver time in seconds; 0 means no limit',
+        type = float, default = 0.0, metavar = 'SECONDS')
     parser.add_argument('--frame_only',\
         help = 'output frame only', action = 'store_true')
     parser.add_argument('--frame_width',\
@@ -322,6 +334,8 @@ if __name__=='__main__':
     args = parser.parse_args()
     if not 0.0 <= args.area_tol < 1.0:
         parser.error('--area_tol must be in the range [0, 1)')
+    if not math.isfinite(args.time_limit) or args.time_limit < 0:
+        parser.error('--time_limit must be a finite, non-negative number of seconds')
     pics = []
     for image_path in find_image_files(args.folders, args.recursive):
         pics.append(JK(PIL.Image.open(image_path)))
@@ -347,7 +361,7 @@ if __name__=='__main__':
                 pics.append(JK(title_im))
             pics.append(orig_pics[i])
     if args.method == 'PuLP':
-        pics, height = PuLP_method(pics, args.width)
+        pics, height = PuLP_method(pics, args.width, time_limit=args.time_limit)
     elif args.method == 'BL':
         pics, height = BL_method(pics, args.width)
     draw_result(pics, height, args.width, args.output,\

@@ -82,7 +82,10 @@ class TestPuLPMethod(unittest.TestCase):
                 self.x = 0
                 self.y = 0
 
-        pictures, height = PuLP_method([Picture(), Picture()], 10)
+        with mock.patch.object(
+            jkcollage, 'COIN_CMD', wraps=jkcollage.COIN_CMD
+        ) as solver_factory:
+            pictures, height = PuLP_method([Picture(), Picture()], 10)
 
         self.assertEqual(height, 12)
         self.assertEqual({(picture.x, picture.y) for picture in pictures}, {(0, 0), (0, 6)})
@@ -92,6 +95,33 @@ class TestPuLPMethod(unittest.TestCase):
                 for picture in pictures
             )
         )
+        solver_factory.assert_called_once_with(
+            warmStart=True,
+            keepFiles=True,
+            timeLimit=None,
+        )
+
+    def test_passes_positive_time_limit_to_cbc(self):
+        class Picture:
+            w = 6
+            h = 6
+            x = 0
+            y = 0
+
+        with mock.patch.object(
+            jkcollage, 'COIN_CMD', wraps=jkcollage.COIN_CMD
+        ) as solver_factory:
+            PuLP_method([Picture()], 10, time_limit=2.5)
+
+        solver_factory.assert_called_once_with(
+            warmStart=True,
+            keepFiles=True,
+            timeLimit=2.5,
+        )
+
+    def test_rejects_negative_time_limit(self):
+        with self.assertRaisesRegex(ValueError, 'finite, non-negative'):
+            PuLP_method([], 10, time_limit=-1)
 
     def test_rejects_an_image_wider_than_the_container(self):
         class Picture:
