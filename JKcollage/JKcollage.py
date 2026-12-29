@@ -153,10 +153,8 @@ def BL_method(pics,W):
         H = max(H, pics[i].y + pics[i].h)
     return pics, H
 
-def draw_result(pics, H, W, output,\
-    bg = 'white',\
-    display_result = False, frame_only = False, frame_width=0,\
-    font_size=12, font_name=r'C:\Windows\Fonts\scriptbl.ttf'):
+def draw_result(pics, H, W, output, *,\
+    bg, display_result, frame_only, frame_width, font_size, font_name):
     im = PIL.Image.new('RGB', (W, H), bg)
     draw = PIL.ImageDraw.Draw(im)
     font = PIL.ImageFont.truetype(font_name, font_size)
@@ -224,6 +222,8 @@ if __name__=='__main__':
         help = 'specify packing method [PuLP, BL]', default = 'BL')
     parser.add_argument('--frame_only',\
         help = 'output frame only', action = 'store_true')
+    parser.add_argument('--frame_width',\
+        help = 'width of frame', type = int, default = 0)
     parser.add_argument('--display_result',\
         help = 'display result', action = 'store_true')
     parser.add_argument('--background_color',\
@@ -268,4 +268,5 @@ if __name__=='__main__':
         bg = args.background_color,\
         font_size = min(24, int(math.floor(0.6*uw))),\
         font_name = args.title_font,\
+        frame_width = args.frame_width,\
         frame_only = args.frame_only)
