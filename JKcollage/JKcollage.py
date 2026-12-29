@@ -72,18 +72,30 @@ def PuLP_method(pics, W):
     N = len(pics)
     w = [p.w for p in pics]
     h = [p.h for p in pics]
-    x = [ LpVariable('x{:03d}'.format(i), lowBound = 0)\
-        for i in range(N)]
-    y = [ LpVariable('y{:03d}'.format(i), lowBound = 0)\
-        for i in range(N)]
-    u = [[LpVariable('u{:03d}{:03d}'.format(i,j), cat = LpBinary )\
-        for j in range(N)]\
-            for i in range(N)]
-    v = [[LpVariable('v{:03d}{:03d}'.format(i,j), cat = LpBinary )\
-        for j in range(N)]\
-            for i in range(N)]
-    H = LpVariable('H', cat = 'Integer')
     m = LpProblem(sense = LpMinimize)
+    x = [
+        m.add_variable('x{:03d}'.format(i), lowBound = 0)
+        for i in range(N)
+    ]
+    y = [
+        m.add_variable('y{:03d}'.format(i), lowBound = 0)
+        for i in range(N)
+    ]
+    u = [
+        [
+            m.add_variable('u{:03d}{:03d}'.format(i, j), cat = LpBinary)
+            for j in range(N)
+        ]
+        for i in range(N)
+    ]
+    v = [
+        [
+            m.add_variable('v{:03d}{:03d}'.format(i, j), cat = LpBinary)
+            for j in range(N)
+        ]
+        for i in range(N)
+    ]
+    H = m.add_variable('H', cat = 'Integer')
     m += H
     for i in range(N):
         for j in range(N):
@@ -144,7 +156,7 @@ def BL_method(pics,W):
 def draw_result(pics, H, W, output,\
     bg = 'white',\
     display_result = False, frame_only = False, frame_width=0,\
-    font_size=12, font_name='C:\Windows\Fonts\scriptbl.ttf'):
+    font_size=12, font_name=r'C:\Windows\Fonts\scriptbl.ttf'):
     im = PIL.Image.new('RGB', (W, H), bg)
     draw = PIL.ImageDraw.Draw(im)
     font = PIL.ImageFont.truetype(font_name, font_size)
