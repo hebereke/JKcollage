@@ -241,7 +241,11 @@ if __name__=='__main__':
     args = parser.parse_args()
     pics = []
     for f in args.folders:
-        pics = pics + [JK(PIL.Image.open(f)) for f in glob.glob(os.path.join(f, '*.jpg'), recursive = args.recursive)]
+        pattern = os.path.join(f, '**', '*.jpg') if args.recursive else os.path.join(f, '*.jpg')
+        pics.extend(
+            JK(PIL.Image.open(image_path))
+            for image_path in glob.glob(pattern, recursive=args.recursive)
+        )
     if args.image_num is not None:
         pics = [pics[i] for i in range(args.image_num)]
     if args.title:
