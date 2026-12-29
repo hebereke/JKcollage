@@ -13,6 +13,8 @@ jkcollage = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(jkcollage)
 
 PuLP_method = jkcollage.PuLP_method
+MaxRects_method = jkcollage.MaxRects_method
+CP_SAT_method = jkcollage.CP_SAT_method
 find_image_files = jkcollage.find_image_files
 norm = jkcollage.norm
 title = jkcollage.title
@@ -130,6 +132,55 @@ class TestPuLPMethod(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, 'image width exceeds'):
             PuLP_method([Picture()], 10)
+
+
+class TestMaxRectsMethod(unittest.TestCase):
+    def test_returns_a_non_overlapping_layout_within_width(self):
+        class Picture:
+            def __init__(self, width, height):
+                self.w = width
+                self.h = height
+                self.x = 0
+                self.y = 0
+
+        pictures = [
+            Picture(6, 6),
+            Picture(4, 4),
+            Picture(4, 6),
+            Picture(3, 2),
+        ]
+        pictures, height = MaxRects_method(pictures, 10)
+
+        self.assertTrue(all(p.x >= 0 and p.x + p.w <= 10 for p in pictures))
+        self.assertTrue(all(p.y >= 0 and p.y + p.h <= height for p in pictures))
+        for i, first in enumerate(pictures):
+            for second in pictures[i + 1:]:
+                overlaps = (
+                    first.x < second.x + second.w
+                    and second.x < first.x + first.w
+                    and first.y < second.y + second.h
+                    and second.y < first.y + first.h
+                )
+                self.assertFalse(overlaps)
+
+
+class TestCpSatMethod(unittest.TestCase):
+    def test_solves_a_layout_whose_height_exceeds_its_width(self):
+        class Picture:
+            def __init__(self):
+                self.w = 6
+                self.h = 6
+                self.x = 0
+                self.y = 0
+
+        pictures, height = CP_SAT_method(
+            [Picture(), Picture()],
+            10,
+            time_limit=5,
+        )
+
+        self.assertEqual(height, 12)
+        self.assertEqual({(p.x, p.y) for p in pictures}, {(0, 0), (0, 6)})
 
 
 if __name__ == '__main__':

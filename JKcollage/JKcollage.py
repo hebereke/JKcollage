@@ -69,6 +69,26 @@ def norm(pics, W, area_tol=0.0, keep_aspect=False, reserved_area=0.0):
     return unit_width
 
 ## PuLP base solver
+def shelf_pack(widths, heights, W):
+    height_upper_bound = 0
+    row_width = 0
+    row_height = 0
+    x, y = [], []
+    for image_width, image_height in zip(widths, heights):
+        if image_width > W:
+            raise ValueError('image width exceeds the collage width')
+        if row_width + image_width > W:
+            height_upper_bound += row_height
+            row_width = 0
+            row_height = 0
+        x.append(row_width)
+        y.append(height_upper_bound)
+        row_width += image_width
+        row_height = max(row_height, image_height)
+    height_upper_bound += row_height
+    return x, y, height_upper_bound
+
+
 def PuLP_method(pics, W, time_limit=0.0):
     if not math.isfinite(time_limit) or time_limit < 0:
         raise ValueError('time limit must be a finite, non-negative number of seconds')
@@ -76,23 +96,7 @@ def PuLP_method(pics, W, time_limit=0.0):
     print('Building PuLP model for {} pictures...'.format(N), flush=True)
     w = [p.w for p in pics]
     h = [p.h for p in pics]
-    height_upper_bound = 0
-    row_width = 0
-    row_height = 0
-    initial_x = []
-    initial_y = []
-    for image_width, image_height in zip(w, h):
-        if image_width > W:
-            raise ValueError('image width exceeds the collage width')
-        if row_width + image_width > W:
-            height_upper_bound += row_height
-            row_width = 0
-            row_height = 0
-        initial_x.append(row_width)
-        initial_y.append(height_upper_bound)
-        row_width += image_width
-        row_height = max(row_height, image_height)
-    height_upper_bound += row_height
+    initial_x, initial_y, height_upper_bound = shelf_pack(w, h, W)
 
     m = LpProblem(sense = LpMinimize)
     x = [
@@ -182,6 +186,228 @@ def PuLP_method(pics, W, time_limit=0.0):
         pics[i].x = int(round(value(x[i])))
         pics[i].y = int(round(value(y[i])))
     return pics, int(round(value(H)))
+
+
+def _split_free_rectangles(free_rectangles, used):
+    used_x, used_y, used_w, used_h = used
+    used_right = used_x + used_w
+    used_bottom = used_y + used_h
+    split_rectangles = []
+
+    for free_x, free_y, free_w, free_h in free_rectangles:
+        free_right = free_x + free_w
+        free_bottom = free_y + free_h
+        if (
+            used_x >= free_right
+            or used_right <= free_x
+            or used_y >= free_bottom
+            or used_bottom <= free_y
+        ):
+            split_rectangles.append((free_x, free_y, free_w, free_h))
+            continue
+
+        if used_x < free_right and used_right > free_x:
+            if free_y < used_y < free_bottom:
+                split_rectangles.append(
+                    (free_x, free_y, free_w, used_y - free_y)
+                )
+            if used_bottom < free_bottom:
+                split_rectangles.append(
+                    (free_x, used_bottom, free_w, free_bottom - used_bottom)
+                )
+        if used_y < free_bottom and used_bottom > free_y:
+            if free_x < used_x < free_right:
+                split_rectangles.append(
+                    (free_x, free_y, used_x - free_x, free_h)
+                )
+            if used_right < free_right:
+                split_rectangles.append(
+                    (used_right, free_y, free_right - used_right, free_h)
+                )
+
+    unique_rectangles = []
+    seen = set()
+    for rectangle in split_rectangles:
+        if rectangle not in seen:
+            seen.add(rectangle)
+            unique_rectangles.append(rectangle)
+
+    contained = set()
+    for i, rectangle in enumerate(unique_rectangles):
+        x, y, width, height = rectangle
+        for j, other in enumerate(unique_rectangles):
+            if i == j:
+                continue
+            other_x, other_y, other_width, other_height = other
+            if (
+                x >= other_x
+                and y >= other_y
+                and x + width <= other_x + other_width
+                and y + height <= other_y + other_height
+            ):
+                contained.add(i)
+                break
+    return [
+        rectangle
+        for i, rectangle in enumerate(unique_rectangles)
+        if i not in contained
+    ]
+
+
+def _maxrects_pack(widths, heights, W, order, height_bound):
+    if not widths:
+        return [], 0
+
+    free_rectangles = [(0, 0, W, height_bound)]
+    positions = [None] * len(widths)
+    for i in order:
+        image_width = widths[i]
+        image_height = heights[i]
+        candidates = []
+        for free_x, free_y, free_width, free_height in free_rectangles:
+            if image_width <= free_width and image_height <= free_height:
+                leftover_width = free_width - image_width
+                leftover_height = free_height - image_height
+                score = (
+                    min(leftover_width, leftover_height),
+                    max(leftover_width, leftover_height),
+                    free_y,
+                    free_x,
+                )
+                candidates.append((score, (free_x, free_y)))
+        if not candidates:
+            return None
+
+        _, position = min(candidates)
+        positions[i] = position
+        used = (position[0], position[1], image_width, image_height)
+        free_rectangles = _split_free_rectangles(free_rectangles, used)
+
+    packed_height = max(
+        positions[i][1] + heights[i] for i in range(len(widths))
+    )
+    return positions, packed_height
+
+
+def MaxRects_method(pics, W):
+    widths = [picture.w for picture in pics]
+    heights = [picture.h for picture in pics]
+    shelf_x, shelf_y, shelf_height = shelf_pack(widths, heights, W)
+    if not pics:
+        return pics, 0
+    indices = list(range(len(pics)))
+    orderings = [
+        indices,
+        sorted(indices, key=lambda i: (-widths[i] * heights[i], i)),
+        sorted(
+            indices,
+            key=lambda i: (-max(widths[i], heights[i]), -min(widths[i], heights[i]), i),
+        ),
+        sorted(indices, key=lambda i: (-heights[i], -widths[i], i)),
+        sorted(indices, key=lambda i: (-widths[i], -heights[i], i)),
+    ]
+
+    best_positions = list(zip(shelf_x, shelf_y))
+    best_score = (
+        shelf_height,
+        max((x + width for x, width in zip(shelf_x, widths)), default=0),
+    )
+    seen_orders = set()
+    for order in orderings:
+        order_key = tuple(order)
+        if order_key in seen_orders:
+            continue
+        seen_orders.add(order_key)
+        result = _maxrects_pack(widths, heights, W, order, shelf_height)
+        if result is None:
+            continue
+        positions, packed_height = result
+        packed_width = max(
+            positions[i][0] + widths[i] for i in range(len(pics))
+        )
+        if (packed_height, packed_width) < best_score:
+            best_positions = positions
+            best_score = (packed_height, packed_width)
+
+    for picture, (x, y) in zip(pics, best_positions):
+        picture.x = x
+        picture.y = y
+    return pics, best_score[0]
+
+
+def CP_SAT_method(pics, W, time_limit=0.0):
+    if not math.isfinite(time_limit) or time_limit < 0:
+        raise ValueError('time limit must be a finite, non-negative number of seconds')
+    from ortools.sat.python import cp_model
+
+    if not pics:
+        return pics, 0
+    pics, initial_height = MaxRects_method(pics, W)
+    widths = [picture.w for picture in pics]
+    heights = [picture.h for picture in pics]
+    initial_x = [picture.x for picture in pics]
+    initial_y = [picture.y for picture in pics]
+    model = cp_model.CpModel()
+    height = model.NewIntVar(0, initial_height, 'height')
+    x_vars = []
+    y_vars = []
+    x_ends = []
+    y_ends = []
+    x_intervals = []
+    y_intervals = []
+
+    for i, (image_width, image_height) in enumerate(zip(widths, heights)):
+        x = model.NewIntVar(0, W - image_width, 'x{}'.format(i))
+        y = model.NewIntVar(0, initial_height - image_height, 'y{}'.format(i))
+        x_end = model.NewIntVar(image_width, W, 'x_end{}'.format(i))
+        y_end = model.NewIntVar(image_height, initial_height, 'y_end{}'.format(i))
+        model.Add(x_end == x + image_width)
+        model.Add(y_end == y + image_height)
+        model.Add(y_end <= height)
+        x_vars.append(x)
+        y_vars.append(y)
+        x_ends.append(x_end)
+        y_ends.append(y_end)
+        x_intervals.append(
+            model.NewIntervalVar(x, image_width, x_end, 'x_interval{}'.format(i))
+        )
+        y_intervals.append(
+            model.NewIntervalVar(y, image_height, y_end, 'y_interval{}'.format(i))
+        )
+        model.AddHint(x, initial_x[i])
+        model.AddHint(y, initial_y[i])
+        model.AddHint(x_end, initial_x[i] + image_width)
+        model.AddHint(y_end, initial_y[i] + image_height)
+
+    model.AddNoOverlap2D(x_intervals, y_intervals)
+    model.Minimize(height)
+    model.AddHint(height, initial_height)
+
+    solver = cp_model.CpSolver()
+    if time_limit > 0:
+        solver.parameters.max_time_in_seconds = time_limit
+    status = solver.Solve(model)
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        if time_limit > 0:
+            print(
+                'Warning: CP-SAT found no solution before the time limit; '
+                'using the MaxRects layout.'
+            )
+            return pics, initial_height
+        raise RuntimeError(
+            'CP-SAT did not find a feasible packing (status: {}).'.format(
+                solver.StatusName(status)
+            )
+        )
+    if status != cp_model.OPTIMAL:
+        print(
+            'Warning: CP-SAT stopped before proving optimality; '
+            'using its best feasible solution.'
+        )
+    for i, picture in enumerate(pics):
+        picture.x = solver.Value(x_vars[i])
+        picture.y = solver.Value(y_vars[i])
+    return pics, solver.Value(height)
 
 ## BL base solver
 def bl_candidates(i, x, y, w, h):
@@ -309,9 +535,10 @@ if __name__=='__main__':
     parser.add_argument('--keep_aspect',\
         help = 'keep original image aspect ratio', action = 'store_true')
     parser.add_argument('--method',\
-        help = 'specify packing method [PuLP, BL]', default = 'BL')
+        help = 'specify packing method',
+        choices = ('PuLP', 'BL', 'MaxRects', 'CP-SAT'), default = 'BL')
     parser.add_argument('--time_limit',\
-        help = 'maximum PuLP solver time in seconds; 0 means no limit',
+        help = 'maximum PuLP or CP-SAT solver time in seconds; 0 means no limit',
         type = float, default = 0.0, metavar = 'SECONDS')
     parser.add_argument('--frame_only',\
         help = 'output frame only', action = 'store_true')
@@ -362,6 +589,10 @@ if __name__=='__main__':
             pics.append(orig_pics[i])
     if args.method == 'PuLP':
         pics, height = PuLP_method(pics, args.width, time_limit=args.time_limit)
+    elif args.method == 'CP-SAT':
+        pics, height = CP_SAT_method(pics, args.width, time_limit=args.time_limit)
+    elif args.method == 'MaxRects':
+        pics, height = MaxRects_method(pics, args.width)
     elif args.method == 'BL':
         pics, height = BL_method(pics, args.width)
     draw_result(pics, height, args.width, args.output,\

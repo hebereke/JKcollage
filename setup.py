@@ -7,6 +7,11 @@ setup(
     long_description="",
     author='sampleman',
     license='MIT',
+    install_requires=[
+        'Pillow',
+        'PuLP',
+        'ortools',
+    ],
     classifiers=[
         "Development Status :: 1 - Planning"
     ]
