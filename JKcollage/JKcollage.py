@@ -248,7 +248,7 @@ if __name__=='__main__':
                 pics.append(JK(title_im))
             pics.append(orig_pics[i])
     if args.method == 'PuLP':
-        pics, H = PuLP_method(pics, W)
+        pics, height = PuLP_method(pics, args.width)
     elif args.method == 'BL':
         pics, height = BL_method(pics, args.width)
     draw_result(pics, height, args.width, args.output,\
