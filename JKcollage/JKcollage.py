@@ -6,6 +6,7 @@ import PIL.ImageFont
 import glob
 import random
 from pulp import *
+from pulp import LpSolveStatus
 
 class JK(PIL.Image.Image):
     def __init__(self, p):
@@ -68,10 +69,23 @@ def norm(pics, W, area_tol=0.0, keep_aspect=False, reserved_area=0.0):
 
 ## PuLP base solver
 def PuLP_method(pics, W):
-    UB = W
     N = len(pics)
     w = [p.w for p in pics]
     h = [p.h for p in pics]
+    height_upper_bound = 0
+    row_width = 0
+    row_height = 0
+    for image_width, image_height in zip(w, h):
+        if image_width > W:
+            raise ValueError('image width exceeds the collage width')
+        if row_width + image_width > W:
+            height_upper_bound += row_height
+            row_width = 0
+            row_height = 0
+        row_width += image_width
+        row_height = max(row_height, image_height)
+    height_upper_bound += row_height
+
     m = LpProblem(sense = LpMinimize)
     x = [
         m.add_variable('x{:03d}'.format(i), lowBound = 0)
@@ -95,22 +109,41 @@ def PuLP_method(pics, W):
         ]
         for i in range(N)
     ]
-    H = m.add_variable('H', cat = 'Integer')
+    H = m.add_variable('H', cat = 'Integer', upBound = height_upper_bound)
     m += H
     for i in range(N):
         for j in range(N):
             m += x[i] + w[i] <= x[j] + W * (1-u[i][j])
-            m += y[i] + h[i] <= y[j] + UB * (1-v[i][j])
+            m += y[i] + h[i] <= y[j] + height_upper_bound * (1-v[i][j])
             if i < j:
                 m += u[i][j] + u[j][i] + v[i][j] + v[j][i] >= 1
     for i in range(N):
         m += x[i] <= W-w[i]
         m += y[i] <= H-h[i]
-    m.solve ()
+    solve_stats = m.solve()
+    if not solve_stats.has_solution:
+        raise RuntimeError(
+            'PuLP did not find a feasible packing (solver status: {}).'.format(
+                solve_stats.status_str
+            )
+        )
+    optimality_proven = solve_stats.status == LpSolveStatus.Optimal
+    if (
+        not optimality_proven
+        and solve_stats.objective is not None
+        and solve_stats.best_bound is not None
+    ):
+        optimality_proven = abs(solve_stats.objective - solve_stats.best_bound) < 1e-7
+    if not optimality_proven:
+        print(
+            'Warning: PuLP stopped with status {}; using its best feasible solution.'.format(
+                solve_stats.status_str
+            )
+        )
     for i in range(N):
-        pics[i].x = value(x[i])
-        pics[i].y = value(y[i])
-    return pics, int(value(H))
+        pics[i].x = int(round(value(x[i])))
+        pics[i].y = int(round(value(y[i])))
+    return pics, int(round(value(H)))
 
 ## BL base solver
 def bl_candidates(i, x, y, w, h):
