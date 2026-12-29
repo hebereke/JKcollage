@@ -290,7 +290,7 @@ if __name__=='__main__':
     parser.add_argument('--width', '-w', dest = 'width',\
         help = 'image width', type = int, default = 500, metavar = 'NUM')
     parser.add_argument('--area_tol',\
-        help = 'area tollerance', type = float, default = 0.0, metavar = 'NUM')
+        help = 'area tolerance', type = float, default = 0.0, metavar = 'NUM')
     parser.add_argument('--image_num',\
         help = 'number of images to be used', type = int, default = None, metavar = 'NUM')
     parser.add_argument('--output',\
