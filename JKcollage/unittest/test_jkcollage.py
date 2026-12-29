@@ -16,6 +16,7 @@ PuLP_method = jkcollage.PuLP_method
 find_image_files = jkcollage.find_image_files
 norm = jkcollage.norm
 title = jkcollage.title
+validate_title_width = jkcollage.validate_title_width
 
 
 class TestFindImageFiles(unittest.TestCase):
@@ -61,6 +62,15 @@ class TestTitle(unittest.TestCase):
         self.assertEqual(image.mode, 'RGB')
         self.assertGreater(image.width, 0)
         self.assertGreater(image.height, 0)
+
+    def test_title_must_fit_the_collage_width(self):
+        class TitleImage:
+            width = 1302
+
+        with self.assertRaisesRegex(ValueError, '1302 px.*1000 px'):
+            validate_title_width(TitleImage(), 1000)
+
+        validate_title_width(TitleImage(), 1302)
 
 
 class TestPuLPMethod(unittest.TestCase):

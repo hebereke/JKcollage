@@ -268,6 +268,13 @@ def title(text, font, size):
         text = text, fill = 'black', font = font)
     return im
 
+def validate_title_width(title_image, width):
+    if title_image.width > width:
+        raise ValueError(
+            'title box width ({} px) exceeds collage width ({} px); '
+            'lower --title_size or increase --width'.format(title_image.width, width)
+        )
+
 def find_image_files(folders, recursive=False):
     image_files = []
     for folder in folders:
@@ -322,6 +329,10 @@ if __name__=='__main__':
         pics = [pics[i] for i in range(args.image_num)]
     if args.title:
         title_im = title(args.title_text, args.title_font, args.title_size)
+        try:
+            validate_title_width(title_im, args.width)
+        except ValueError as error:
+            parser.error(str(error))
         title_area = title_im.width * title_im.height
     else:
         title_area = 0.0
