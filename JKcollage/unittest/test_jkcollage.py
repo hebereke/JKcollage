@@ -1,8 +1,19 @@
+import importlib.util
 import os
+from pathlib import Path
 import tempfile
 import unittest
 
-from JKcollage.JKcollage import PuLP_method, find_image_files, norm
+source_file = Path(__file__).resolve().parents[1] / 'JKcollage.py'
+spec = importlib.util.spec_from_file_location('jkcollage_module', source_file)
+if spec is None or spec.loader is None:
+    raise ImportError('Could not load JKcollage.py for tests')
+jkcollage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(jkcollage)
+
+PuLP_method = jkcollage.PuLP_method
+find_image_files = jkcollage.find_image_files
+norm = jkcollage.norm
 
 
 class TestFindImageFiles(unittest.TestCase):
