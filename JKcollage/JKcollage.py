@@ -209,7 +209,7 @@ if __name__=='__main__':
     parser.add_argument('--width', '-w', dest = 'width',\
         help = 'image width', type = int, default = 500, metavar = 'NUM')
     parser.add_argument('--area_tol',\
-        help = 'area tollerance', default = 0.0, metavar = 'NUM')
+        help = 'area tollerance', type = float, default = 0.0, metavar = 'NUM')
     parser.add_argument('--image_num',\
         help = 'number of images to be used', type = int, default = None, metavar = 'NUM')
     parser.add_argument('--output',\
@@ -239,6 +239,8 @@ if __name__=='__main__':
     parser.add_argument('folders',\
         help = 'number of images to be used', nargs = '+')
     args = parser.parse_args()
+    if not 0.0 <= args.area_tol < 1.0:
+        parser.error('--area_tol must be in the range [0, 1)')
     pics = []
     for f in args.folders:
         pattern = os.path.join(f, '**', '*.jpg') if args.recursive else os.path.join(f, '*.jpg')
