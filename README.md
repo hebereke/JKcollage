@@ -161,7 +161,9 @@ classification. Without `--keep_aspect`, their target shapes are portrait
 source ratio is used instead. All final dimensions are integers; aspect ratios
 can differ by unavoidable pixel rounding.
 
-For a less regular layout, add `--bric_shuffle`. For example:
+With the same ordered inputs and settings, BRIC is deterministic by default.
+Add `--bric_shuffle` for a fresh random arrangement on each run, or supply
+an integer seed to repeat the shuffle. For example:
 
 ```shell
 python JKcollage/JKcollage.py --method BRIC --bric_shuffle --seed 1 --keep_aspect --width 1000 "path/to/Images"
@@ -172,8 +174,8 @@ It shuffles strips and splits them across nearby boundaries so adjacent groups
 can have different seams. It favors shorter aligned edges and keeps each
 jacket's width and height within 8% of the original BRIC layout and the photo
 region height within 3%. Some layouts, especially grids of identical squares,
-may only change image order or stay unchanged. Omit `--seed` for a fresh
-shuffle or reuse it with the same ordered inputs and settings to reproduce one.
+may only change image order or stay unchanged. The CLI accepts `--seed`
+only with `--method BRIC --bric_shuffle`.
 
 BRIC handles `--title` as a fixed-height, full-width band above the photo
 layout. The title is centered in that band and keeps its rendered width and
@@ -335,7 +337,7 @@ startup.
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--width`, `-w` | `500` | Output collage width in pixels. |
+| `--width`, `-w` | `500` | Positive integer width in pixels. If a preferred image dimension rounds to zero, increase the width or reduce `--area_tol`. |
 | `--area_tol` | `0.0` | Controls preferred image sizing relative to the nominal area target. Must be in `[0, 1)`; larger values reduce preferred sizes. BRIC may adjust final sizes to balance the tree. |
 | `--image_num` | all found images | Limit how many discovered images are used. |
 | `--output` | `JKcollage.jpg` | Output image path. |

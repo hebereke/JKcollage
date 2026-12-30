@@ -53,6 +53,39 @@ class TestFindImageFiles(unittest.TestCase):
 
 
 class TestNorm(unittest.TestCase):
+    def test_zero_dimensions_rejected_before_modifying_or_resizing_images(self):
+        for width, options in [
+            (1, {}),
+            (10, {'area_tol': 0.99, 'keep_aspect': True}),
+            (10, {'reserved_area': 100}),
+        ]:
+            for resize in (True, False):
+                with self.subTest(width=width, options=options, resize=resize):
+                    picture = SimpleNamespace(w=20, h=20, type=3, resize=mock.Mock())
+                    with self.assertRaisesRegex(ValueError, 'round to zero.*--width'):
+                        norm([picture], width, resize=resize, **options)
+                    self.assertEqual((picture.w, picture.h), (20, 20))
+                    picture.resize.assert_not_called()
+
+    def test_smallest_positive_unit_is_valid(self):
+        picture = SimpleNamespace(w=20, h=20, type=3)
+        self.assertEqual(calculate_preferred_sizes([picture], 2), ([(2, 2)], 1))
+
+    def test_cli_reports_tiny_width_without_traceback(self):
+        with tempfile.TemporaryDirectory() as root:
+            jkcollage.PIL.Image.new('RGB', (10, 10)).save(Path(root) / 'input.jpg')
+            for method in ('BL', 'Grid', 'MaxRects', 'PuLP', 'CP-SAT', 'CP-SAT-Flex', 'BRIC'):
+                for options in ([], ['--stats']):
+                    with self.subTest(method=method, options=options):
+                        argv = [str(source_file), '--method', method, '--width', '1',
+                                '--output', str(Path(root) / 'out.png'), root] + options
+                        stderr = io.StringIO()
+                        with mock.patch.object(sys, 'argv', argv), contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(SystemExit) as caught:
+                                runpy.run_path(str(source_file), run_name='__main__')
+                        self.assertEqual(caught.exception.code, 2)
+                        self.assertIn('round to zero', stderr.getvalue())
+
     def test_area_tolerance_scales_the_normalized_size(self):
         class Picture:
             w = 100
@@ -222,6 +255,13 @@ class TestGridMethod(unittest.TestCase):
 
 
 class TestMaxRectsMethod(unittest.TestCase):
+    def test_requires_positive_integer_width_even_for_empty_input(self):
+        for width in (0, -1, 10.0, True, '10', None):
+            for pictures in ([], [SimpleNamespace(w=1, h=1)]):
+                with self.subTest(width=width, count=len(pictures)):
+                    with self.assertRaisesRegex(ValueError, 'positive integer'):
+                        MaxRects_method(pictures, width)
+
     def test_sorted_shelves_reach_nine_rows_for_mixed_jackets(self):
         sizes = [(123, 246)] * 7 + [(246, 123)] * 10 + [(246, 246)] * 8
         random.Random(1234).shuffle(sizes)

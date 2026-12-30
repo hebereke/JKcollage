@@ -39,9 +39,13 @@ class JK(PIL.Image.Image):
 def calculate_preferred_sizes(
     pics, W, area_tol=0.0, keep_aspect=False, reserved_area=0.0
 ):
+    if type(W) is not int or W <= 0:
+        raise ValueError('collage width must be a positive integer')
+    if not pics:
+        raise ValueError('at least one source image is required')
     expect_area = W ** 2 - reserved_area
     if expect_area < 0:
-        raise ValueError('reserved_area is too much large')
+        raise ValueError('reserved area exceeds the target area; increase --width')
     num = 3 * [0]
     for p in pics:
         num[p.type-1] += 1
@@ -76,6 +80,10 @@ def calculate_preferred_sizes(
                 )
             else:
                 preferred_sizes.append((2 * unit_width, 2 * unit_width))
+    if any(w < 1 or h < 1 for w, h in preferred_sizes):
+        raise ValueError(
+            'preferred image sizes round to zero; increase --width or lower --area_tol'
+        )
     return preferred_sizes, unit_width
 
 
@@ -459,6 +467,8 @@ def _maxrects_pack(widths, heights, W, order, height_bound):
 
 
 def MaxRects_method(pics, W):
+    if type(W) is not int or W <= 0:
+        raise ValueError('MaxRects requires a positive integer collage width')
     widths = [picture.w for picture in pics]
     heights = [picture.h for picture in pics]
     shelf_x, shelf_y, shelf_height = shelf_pack(widths, heights, W)
@@ -966,14 +976,6 @@ def CP_SAT_Flex_method(
     )
     if any(picture.orig_w <= 0 or picture.orig_h <= 0 for picture in pics):
         raise ValueError('source image dimensions must be positive')
-    if any(
-        image_width <= 0 or image_height <= 0
-        for image_width, image_height in preferred_sizes
-    ):
-        raise ValueError(
-            'preferred image sizes round to zero; increase --width or '
-            'lower --area_tol'
-        )
 
     candidates_by_image = [
         _flex_size_candidates(
@@ -2120,11 +2122,6 @@ def BRIC_method(
         keep_aspect=keep_aspect,
         reserved_area=title_area,
     )
-    if unit_width < 1:
-        raise ValueError(
-            'BRIC preferred image sizes round to zero; increase --width '
-            'or lower --area_tol'
-        )
 
     preferred = []
     for picture, (pixel_width, pixel_height) in zip(pics, preferred_pixels):
@@ -2535,6 +2532,13 @@ def find_image_files(folders, recursive=False):
         image_files.extend(glob.glob(pattern, recursive=recursive))
     return image_files
 
+def _layout_error(parser, pictures, error):
+    # Validation can fail before Pillow reads and releases the JPEG files.
+    for picture in pictures:
+        picture.orig_p.close()
+    parser.error(str(error))
+
+
 def main():
     import runpy
     runpy.run_path(__file__, run_name='__main__')
@@ -2563,7 +2567,7 @@ if __name__=='__main__':
         ),
         default = 'BL')
     parser.add_argument('--bric_shuffle', action='store_true',
-        help='shuffle BRIC strips and stagger row and column boundaries')
+        help='try a fresh BRIC shuffle on each run unless --seed is given')
     parser.add_argument('--seed', type=int,
         help='reproduce a shuffled BRIC layout with the same ordered inputs')
     parser.add_argument('--time_limit',\
@@ -2593,6 +2597,8 @@ if __name__=='__main__':
     parser.add_argument('folders',\
         help = 'number of images to be used', nargs = '+')
     args = parser.parse_args()
+    if args.width <= 0:
+        parser.error('--width must be a positive integer')
     if args.bric_shuffle and args.method != 'BRIC':
         parser.error('--bric_shuffle requires --method BRIC')
     if args.seed is not None and not args.bric_shuffle:
@@ -2628,7 +2634,7 @@ if __name__=='__main__':
         try:
             validate_title_width(title_im, args.width)
         except ValueError as error:
-            parser.error(str(error))
+            _layout_error(parser, pics, error)
         title_area = title_im.width * title_im.height
     else:
         title_area = 0.0
@@ -2639,8 +2645,6 @@ if __name__=='__main__':
     if args.method == 'Grid':
         if not pics:
             parser.error('Grid requires at least one source image')
-        if args.width <= 0:
-            parser.error('Grid requires a positive collage width')
         title_pic = JK(title_im) if args.title else None
         started_at = time.perf_counter() if args.stats else None
         try:
@@ -2650,7 +2654,7 @@ if __name__=='__main__':
             )
             pics, height = Grid_method(pics, args.width, title_pic=title_pic)
         except ValueError as error:
-            parser.error(str(error))
+            _layout_error(parser, image_pics, error)
         if args.stats:
             elapsed_seconds = time.perf_counter() - started_at
             preferred_sizes = [(p.w, p.h) for p in image_pics]
@@ -2691,7 +2695,7 @@ if __name__=='__main__':
             if args.stats:
                 elapsed_seconds = time.perf_counter() - started_at
         except ValueError as error:
-            parser.error(str(error))
+            _layout_error(parser, image_pics, error)
     elif args.method == 'CP-SAT-Flex':
         title_pic = JK(title_im) if args.title else None
         try:
@@ -2728,25 +2732,22 @@ if __name__=='__main__':
             if args.stats:
                 elapsed_seconds = time.perf_counter() - started_at
         except ValueError as error:
-            parser.error(str(error))
+            _layout_error(parser, image_pics, error)
     else:
-        if args.stats:
-            preferred_sizes, _ = calculate_preferred_sizes(
+        started_at = time.perf_counter() if args.stats else None
+        try:
+            unit_width = norm(
                 pics,
                 args.width,
                 area_tol=args.area_tol,
                 keep_aspect=args.keep_aspect,
                 reserved_area=title_area,
+                resize=not args.stats,
             )
-        started_at = time.perf_counter() if args.stats else None
-        unit_width = norm(
-            pics,
-            args.width,
-            area_tol=args.area_tol,
-            keep_aspect=args.keep_aspect,
-            reserved_area=title_area,
-            resize=not args.stats,
-        )
+        except ValueError as error:
+            _layout_error(parser, image_pics, error)
+        if args.stats:
+            preferred_sizes = [(p.w, p.h) for p in image_pics]
         if args.title:
             title_pic = JK(title_im)
             title_order = random.choice([i for i in range(len(pics))])
