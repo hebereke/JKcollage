@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestPackageAPI(unittest.TestCase):
@@ -294,3 +294,15 @@ class TestPackageAPI(unittest.TestCase):
             legacy_module.validate_title_width,
             rendering.validate_title_width,
         )
+
+    def test_legacy_module_preserves_all_public_exports(self):
+        import JKcollage
+
+        legacy = JKcollage.JKcollage
+
+        for name in JKcollage.__all__:
+            with self.subTest(name=name):
+                self.assertIs(
+                    getattr(legacy, name),
+                    getattr(JKcollage, name),
+                )

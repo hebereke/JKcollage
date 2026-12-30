@@ -362,14 +362,48 @@ Use `--help` to see the full command-line help.
 
 ## Tests
 
-From the repository root, run:
+Run tests from the repository root using `python -m unittest`.
+To run the complete suite:
 
 ```shell
-python -m unittest discover -s JKcollage/unittest -v
+python -m unittest discover -s tests -v
 ```
 
-The tests use synthetic Pillow images and do not require CD-jacket files or a
-platform-specific font.
+Default discovery also runs the complete suite:
+
+```shell
+python -m unittest discover -v
+```
+
+Run an individual test module:
+
+```shell
+python -m unittest tests.test_inputs_and_models -v
+python -m unittest tests.test_rendering -v
+python -m unittest tests.test_heuristics -v
+python -m unittest tests.test_solvers -v
+python -m unittest tests.test_statistics -v
+python -m unittest tests.test_package_api -v
+```
+
+Run a specific test class:
+
+```shell
+python -m unittest tests.test_heuristics.TestBricMethod -v
+```
+
+| Test module | Responsibility |
+| --- | --- |
+| `test_inputs_and_models` | Image discovery, input validation, and image model normalization. |
+| `test_rendering` | Title, collage, and frame rendering. |
+| `test_heuristics` | Grid, MaxRects, bottom-left, and BRIC packing methods. |
+| `test_solvers` | PuLP, CP-SAT, and CP-SAT-Flex solver behavior. |
+| `test_statistics` | Layout statistics and reporting behavior. |
+| `test_package_api` | Public exports, imports, legacy compatibility, and CLI execution. |
+
+The tests use synthetic Pillow images and do not require CD-jacket files or
+a platform-specific font. Execute tests with the module-based commands above;
+test files are not intended to be run as standalone scripts.
 
 ## References
 
