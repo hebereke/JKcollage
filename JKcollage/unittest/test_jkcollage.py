@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 from JKcollage.packing.bric import _bric_alignment, _bric_max_scale_error
+from JKcollage import cli
 from JKcollage.packing import cp_sat
 from JKcollage.packing import cp_sat_flex
 from JKcollage.packing import pulp_solver
@@ -55,6 +56,81 @@ class TestFindImageFiles(unittest.TestCase):
 
             self.assertEqual(set(direct_matches), {direct_file})
             self.assertEqual(set(recursive_matches), {direct_file, nested_file})
+
+
+class TestImageNumValidation(unittest.TestCase):
+    METHODS = (
+        'BL', 'Grid', 'MaxRects', 'PuLP', 'CP-SAT', 'CP-SAT-Flex', 'BRIC'
+    )
+
+    def parse_args(self, method, image_num=None, include_image_num=True):
+        parser = cli.build_parser()
+        argv = ['--method', method, '--title']
+        if include_image_num:
+            argv.extend(['--image_num', str(image_num)])
+        argv.append('Images')
+        return parser, parser.parse_args(argv)
+
+    def test_invalid_image_counts_fail_before_opening_for_every_method(self):
+        paths = ['first.jpg', 'second.jpg', 'third.jpg', 'fourth.jpg']
+        invalid_counts = (
+            (0, '--image_num must be a positive integer'),
+            (-1, '--image_num must be a positive integer'),
+            (5, '--image_num exceeds the number of discovered images'),
+        )
+        for method in self.METHODS:
+            for image_num, message in invalid_counts:
+                with self.subTest(method=method, image_num=image_num):
+                    parser, args = self.parse_args(method, image_num)
+                    image_open = mock.Mock()
+                    stderr = io.StringIO()
+                    with mock.patch.object(
+                        cli, 'find_image_files', return_value=paths
+                    ), mock.patch.object(
+                        cli.PIL.Image, 'open', image_open
+                    ), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as caught:
+                            cli.run(args, parser)
+
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn(message, stderr.getvalue())
+                    self.assertNotIn('Traceback', stderr.getvalue())
+                    image_open.assert_not_called()
+
+    def test_valid_counts_open_only_selected_paths_in_discovery_order(self):
+        paths = ['first.jpg', 'second.jpg', 'third.jpg', 'fourth.jpg']
+        selections = (
+            (None, False, paths),
+            (1, True, paths[:1]),
+            (len(paths), True, paths),
+        )
+
+        class StopBeforePacking(Exception):
+            pass
+
+        for method in self.METHODS:
+            for image_num, include_image_num, expected_paths in selections:
+                with self.subTest(method=method, image_num=image_num):
+                    parser, args = self.parse_args(
+                        method, image_num, include_image_num
+                    )
+                    opened_paths = []
+
+                    def open_image(path):
+                        opened_paths.append(path)
+                        return cli.PIL.Image.new('RGB', (20, 20))
+
+                    with mock.patch.object(
+                        cli, 'find_image_files', return_value=paths
+                    ), mock.patch.object(
+                        cli.PIL.Image, 'open', side_effect=open_image
+                    ), mock.patch.object(
+                        cli, 'title', side_effect=StopBeforePacking
+                    ):
+                        with self.assertRaises(StopBeforePacking):
+                            cli.run(args, parser)
+
+                    self.assertEqual(opened_paths, expected_paths)
 
 
 class TestNorm(unittest.TestCase):

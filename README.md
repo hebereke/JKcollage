@@ -339,7 +339,7 @@ startup.
 | --- | --- | --- |
 | `--width`, `-w` | `500` | Positive integer width in pixels. If a preferred image dimension rounds to zero, increase the width or reduce `--area_tol`. |
 | `--area_tol` | `0.0` | Controls preferred image sizing relative to the nominal area target. Must be in `[0, 1)`; larger values reduce preferred sizes. BRIC may adjust final sizes to balance the tree. |
-| `--image_num` | all found images | Limit how many discovered images are used. |
+| `--image_num` | all found images | Use a positive number of images, from 1 through the number discovered. |
 | `--output` | `JKcollage.jpg` | Output image path. |
 | `--recursive`, `-r` | off | Search the supplied folders recursively. |
 | `--keep_aspect` | off | Preserve each source image's aspect ratio when resizing. |

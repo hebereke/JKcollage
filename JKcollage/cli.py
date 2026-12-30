@@ -113,20 +113,14 @@ def run(args, parser):
         )
     ):
         parser.error('--size_tol must be in the range [0, 1)')
-    pics = []
-    for image_path in find_image_files(args.folders, args.recursive):
-        pics.append(JK(PIL.Image.open(image_path)))
+    image_paths = find_image_files(args.folders, args.recursive)
     if args.image_num is not None:
-        if args.method in ('BRIC', 'Grid'):
-            if args.image_num < 1:
-                parser.error('--image_num must be positive for ' + args.method)
-            if args.image_num > len(pics):
-                parser.error(
-                    '--image_num exceeds the number of discovered images'
-                )
-            pics = pics[:args.image_num]
-        else:
-            pics = [pics[i] for i in range(args.image_num)]
+        if args.image_num <= 0:
+            parser.error('--image_num must be a positive integer')
+        if args.image_num > len(image_paths):
+            parser.error('--image_num exceeds the number of discovered images')
+        image_paths = image_paths[:args.image_num]
+    pics = [JK(PIL.Image.open(image_path)) for image_path in image_paths]
     if args.title:
         title_im = title(args.title_text, args.title_font, args.title_size)
         try:
