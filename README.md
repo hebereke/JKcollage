@@ -58,6 +58,13 @@ top level of each supplied folder. Use `--recursive` to search subfolders too.
 | `PuLP` | PuLP/CBC mixed-integer solver that minimizes collage height. |
 | `BRIC` | Deterministic recursive composition using a binary partition tree and variable image sizes. |
 
+MaxRects compares its free-rectangle layouts with shelf layouts that place
+images in rows, wrapping when the next image no longer fits. It tries the
+same image orders for both strategies. For shelves it also tries decreasing
+height with narrower images first among equal heights. It minimizes height,
+then occupied width, keeping the earlier layout on a tie. CP-SAT and
+CP-SAT-Flex use the winning layout as their initial hint.
+
 BL, MaxRects, CP-SAT, and PuLP receive fixed image dimensions calculated by
 `norm()` before packing. CP-SAT-Flex and BRIC instead treat those normalized
 dimensions as preferred sizes. They calculate final dimensions as part of
@@ -304,6 +311,9 @@ platform-specific font.
 * Reference Python implementation: https://github.com/stefanwayon/collage
 
 ## Appendix: Synthetic layout benchmarks
+
+These measurements predate the additional sorted shelf layouts in MaxRects.
+Results for MaxRects and the two CP-SAT methods may differ in current runs.
 
 These illustrative benchmarks use synthetic Pillow images, a 1000 px output
 width, `--area_tol 0`, and a 10-second solver limit for CP-SAT and

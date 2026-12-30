@@ -366,27 +366,35 @@ def MaxRects_method(pics, W):
         sorted(indices, key=lambda i: (-widths[i], -heights[i], i)),
     ]
 
+    def score(positions, height):
+        return height, max(x + w for (x, _), w in zip(positions, widths))
+
     best_positions = list(zip(shelf_x, shelf_y))
-    best_score = (
-        shelf_height,
-        max((x + width for x, width in zip(shelf_x, widths)), default=0),
-    )
-    seen_orders = set()
-    for order in orderings:
-        order_key = tuple(order)
-        if order_key in seen_orders:
-            continue
-        seen_orders.add(order_key)
+    best_score = score(best_positions, shelf_height)
+    unique_orders = list(dict.fromkeys(tuple(order) for order in orderings))
+    for order in unique_orders:
         result = _maxrects_pack(widths, heights, W, order, shelf_height)
-        if result is None:
-            continue
-        positions, packed_height = result
-        packed_width = max(
-            positions[i][0] + widths[i] for i in range(len(pics))
+        if result is not None:
+            candidate_score = score(*result)
+            if candidate_score < best_score:
+                best_positions, best_score = result[0], candidate_score
+
+    # Try sorted shelves last so ties preserve the original MaxRects layout.
+    narrow_first = sorted(indices, key=lambda i: (-heights[i], widths[i]))
+    if tuple(narrow_first) not in unique_orders:
+        unique_orders.append(tuple(narrow_first))
+    for order in unique_orders[1:]:  # Input order was packed above.
+        xs, ys, height = shelf_pack(
+            [widths[i] for i in order], [heights[i] for i in order], W
         )
-        if (packed_height, packed_width) < best_score:
-            best_positions = positions
-            best_score = (packed_height, packed_width)
+        if height > best_score[0]:
+            continue
+        positions = [None] * len(pics)
+        for i, x, y in zip(order, xs, ys):
+            positions[i] = (x, y)
+        candidate_score = score(positions, height)
+        if candidate_score < best_score:
+            best_positions, best_score = positions, candidate_score
 
     for picture, (x, y) in zip(pics, best_positions):
         picture.x = x

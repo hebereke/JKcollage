@@ -4,9 +4,11 @@ import importlib.util
 import os
 from fractions import Fraction
 from pathlib import Path
+import random
 import runpy
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -144,6 +146,29 @@ class TestPuLPMethod(unittest.TestCase):
 
 
 class TestMaxRectsMethod(unittest.TestCase):
+    def test_sorted_shelves_reach_nine_rows_for_mixed_jackets(self):
+        sizes = [(123, 246)] * 7 + [(246, 123)] * 10 + [(246, 246)] * 8
+        random.Random(1234).shuffle(sizes)
+        pictures = [SimpleNamespace(w=w, h=h) for w, h in sizes]
+        original_order = list(pictures)
+
+        result, height = MaxRects_method(pictures, 1000)
+
+        # 66 cells at eight cells per row require at least nine rows.
+        self.assertEqual(height, 9 * 123)
+        self.assertEqual([id(p) for p in result], [id(p) for p in original_order])
+        self.assertEqual([(p.w, p.h) for p in result], sizes)
+        jkcollage.validate_layout_geometry(result, 1000, height)
+
+    def test_narrower_first_breaks_equal_height_ties_on_shelves(self):
+        sizes = [(2, 2), (4, 3), (6, 4), (5, 3)]
+        pictures = [SimpleNamespace(w=w, h=h) for w, h in sizes]
+
+        result, height = MaxRects_method(pictures, 10)
+
+        self.assertEqual(height, 7)
+        jkcollage.validate_layout_geometry(result, 10, height)
+
     def test_returns_a_non_overlapping_layout_within_width(self):
         class Picture:
             def __init__(self, width, height):
