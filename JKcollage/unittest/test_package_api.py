@@ -106,3 +106,11 @@ class TestPackageAPI(unittest.TestCase):
 
         self.assertIs(JKcollage.CP_SAT_method, CP_SAT_method)
         self.assertIs(JKcollage.PuLP_method, PuLP_method)
+
+    def test_cp_sat_flex_and_geometry_use_extracted_implementations(self):
+        import JKcollage
+        from JKcollage.geometry import validate_layout_geometry
+        from JKcollage.packing.cp_sat_flex import CP_SAT_Flex_method
+
+        self.assertIs(JKcollage.CP_SAT_Flex_method, CP_SAT_Flex_method)
+        self.assertIs(JKcollage.validate_layout_geometry, validate_layout_geometry)

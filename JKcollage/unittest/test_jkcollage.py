@@ -16,6 +16,7 @@ from unittest import mock
 
 from JKcollage.packing.bric import _bric_alignment, _bric_max_scale_error
 from JKcollage.packing import cp_sat
+from JKcollage.packing import cp_sat_flex
 from JKcollage.packing import pulp_solver
 
 source_file = Path(__file__).resolve().parents[1] / 'JKcollage.py'
@@ -507,19 +508,19 @@ class TestCpSatFlexMethod(unittest.TestCase):
             else 0
         )
         scales = candidate_scales or [
-            jkcollage._flex_scale_value(
+            cp_sat_flex._flex_scale_value(
                 rectangle[2] * rectangle[3],
                 preferred_size[0] * preferred_size[1],
             )
             for rectangle, preferred_size in zip(rectangles, preferred)
         ]
-        coefficients = jkcollage._flex_objective_coefficients(
+        coefficients = cp_sat_flex._flex_objective_coefficients(
             len(preferred),
             sum(w * h for w, h in preferred) + title_area,
             size_tol,
             scales,
         )
-        components = jkcollage._flex_objective_components(
+        components = cp_sat_flex._flex_objective_components(
             rectangles,
             preferred,
             width,
@@ -527,7 +528,7 @@ class TestCpSatFlexMethod(unittest.TestCase):
             title_rectangle,
         )
         return (
-            jkcollage._flex_objective_score(components, coefficients),
+            cp_sat_flex._flex_objective_score(components, coefficients),
             components,
             coefficients,
         )
@@ -536,7 +537,7 @@ class TestCpSatFlexMethod(unittest.TestCase):
         picture = self.make_picture((300, 200))
         preferred = (375, 250)
 
-        candidates = jkcollage._flex_size_candidates(
+        candidates = cp_sat_flex._flex_size_candidates(
             picture, preferred, 500, 0.10, keep_aspect=True
         )
 
@@ -551,16 +552,16 @@ class TestCpSatFlexMethod(unittest.TestCase):
     def test_size_tol_zero_and_very_small_tolerance(self):
         picture = self.make_picture((100, 100))
 
-        exact = jkcollage._flex_size_candidates(
+        exact = cp_sat_flex._flex_size_candidates(
             picture, (80, 80), 100, 0.0
         )
-        tiny = jkcollage._flex_size_candidates(
+        tiny = cp_sat_flex._flex_size_candidates(
             picture, (80, 80), 100, 1e-12
         )
 
         self.assertEqual([candidate[:2] for candidate in exact], [(80, 80)])
         self.assertEqual([candidate[:2] for candidate in tiny], [(80, 80)])
-        coefficients = jkcollage._flex_objective_coefficients(
+        coefficients = cp_sat_flex._flex_objective_coefficients(
             1,
             6400,
             0.0,
@@ -570,7 +571,7 @@ class TestCpSatFlexMethod(unittest.TestCase):
         self.assertEqual(coefficients['integer']['variation'], 0)
         self.assertGreater(coefficients['integer']['unused'], 0)
         tiny_tolerance_coefficients = (
-            jkcollage._flex_objective_coefficients(
+            cp_sat_flex._flex_objective_coefficients(
                 2,
                 2 * 10**18,
                 1e-8,
@@ -593,7 +594,7 @@ class TestCpSatFlexMethod(unittest.TestCase):
         resized = [(0, 0, 49, 38), (49, 0, 49, 38)]
         candidate_scales = [
             jkcollage.CP_SAT_FLEX_SCALE_PRECISION,
-            jkcollage._flex_scale_value(49 * 38, 52 * 40),
+            cp_sat_flex._flex_scale_value(49 * 38, 52 * 40),
         ]
 
         initial_score, initial_terms, _ = self.objective(
@@ -623,8 +624,8 @@ class TestCpSatFlexMethod(unittest.TestCase):
         resized = [(0, 671, 330, 330), (400, 0, 1, 1000)]
         candidate_scales = [
             jkcollage.CP_SAT_FLEX_SCALE_PRECISION,
-            jkcollage._flex_scale_value(330 * 330, 300 * 300),
-            jkcollage._flex_scale_value(1 * 1100, 1 * 1000),
+            cp_sat_flex._flex_scale_value(330 * 330, 300 * 300),
+            cp_sat_flex._flex_scale_value(1 * 1100, 1 * 1000),
         ]
 
         initial_score, initial_terms, _ = self.objective(
@@ -665,8 +666,8 @@ class TestCpSatFlexMethod(unittest.TestCase):
         varied = [(0, 0, 90, 90), (90, 0, 110, 110)]
         scales = [
             jkcollage.CP_SAT_FLEX_SCALE_PRECISION,
-            jkcollage._flex_scale_value(90 * 90, 100 * 100),
-            jkcollage._flex_scale_value(110 * 110, 100 * 100),
+            cp_sat_flex._flex_scale_value(90 * 90, 100 * 100),
+            cp_sat_flex._flex_scale_value(110 * 110, 100 * 100),
         ]
 
         _uniform_score, uniform_terms, _ = self.objective(
@@ -684,7 +685,7 @@ class TestCpSatFlexMethod(unittest.TestCase):
         self.assertGreater(varied_terms['scale_variation'], 0)
         self.assertGreater(
             varied_score,
-            jkcollage._flex_objective_score(
+            cp_sat_flex._flex_objective_score(
                 varied_without_dispersion, coefficients
             ),
         )
@@ -694,7 +695,7 @@ class TestCpSatFlexMethod(unittest.TestCase):
         rectangles = [(0, 0, 95, 95), (95, 0, 100, 100)]
         scales = [
             jkcollage.CP_SAT_FLEX_SCALE_PRECISION,
-            jkcollage._flex_scale_value(95 * 95, 100 * 100),
+            cp_sat_flex._flex_scale_value(95 * 95, 100 * 100),
         ]
 
         score, components, coefficients = self.objective(
@@ -730,7 +731,7 @@ class TestCpSatFlexMethod(unittest.TestCase):
         self.assertGreater(coefficients['integer']['variation'], 0)
 
     def test_derived_height_bound_contains_all_better_than_seed_layouts(self):
-        bound = jkcollage._derive_flex_height_upper_bound(
+        bound = cp_sat_flex._derive_flex_height_upper_bound(
             100,
             4000,
             300,
@@ -740,25 +741,25 @@ class TestCpSatFlexMethod(unittest.TestCase):
 
         self.assertEqual(bound, 41)
         with self.assertRaisesRegex(ValueError, 'excludes its initial layout'):
-            jkcollage._derive_flex_height_upper_bound(
+            cp_sat_flex._derive_flex_height_upper_bound(
                 100, 100, 0, 1, 2
             )
 
     def test_solution_selection_keeps_the_better_heuristic(self):
         self.assertEqual(
-            jkcollage._select_flex_solution_source(
+            cp_sat_flex._select_flex_solution_source(
                 'Feasible', 110, 100
             ),
             'Heuristic solution retained because it scored better',
         )
         self.assertEqual(
-            jkcollage._select_flex_solution_source(
+            cp_sat_flex._select_flex_solution_source(
                 'Unknown', None, 100
             ),
             'Heuristic fallback because no solver solution was found',
         )
         self.assertEqual(
-            jkcollage._select_flex_solution_source(
+            cp_sat_flex._select_flex_solution_source(
                 'Optimal', 100, 100
             ),
             'CP-SAT optimal solution',
