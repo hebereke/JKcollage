@@ -80,3 +80,9 @@ class TestPackageAPI(unittest.TestCase):
         from JKcollage.packing.bric import BRIC_method
 
         self.assertIs(JKcollage.BRIC_method, BRIC_method)
+
+    def test_grid_api_uses_extracted_implementation(self):
+        import JKcollage
+        from JKcollage.packing.grid import Grid_method
+
+        self.assertIs(JKcollage.Grid_method, Grid_method)
