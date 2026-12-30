@@ -13,8 +13,11 @@ from pulp import LpSolveStatus
 
 if __package__:
     from .models import JK, calculate_preferred_sizes, norm
+    from .packing.bl import BL_method, bl_candidates, is_feas
     from .packing.bric import BRIC_method
     from .packing.grid import Grid_method
+    from .packing.maxrects import MaxRects_method
+    from .packing.shelf import shelf_pack
 else:
     import importlib
     import sys
@@ -28,6 +31,9 @@ else:
         _models = importlib.import_module('JKcollage.models')
         _bric = importlib.import_module('JKcollage.packing.bric')
         _grid = importlib.import_module('JKcollage.packing.grid')
+        _shelf = importlib.import_module('JKcollage.packing.shelf')
+        _bl = importlib.import_module('JKcollage.packing.bl')
+        _maxrects = importlib.import_module('JKcollage.packing.maxrects')
     finally:
         if inserted_package_root:
             sys.path.remove(package_root)
@@ -36,26 +42,11 @@ else:
     norm = _models.norm
     BRIC_method = _bric.BRIC_method
     Grid_method = _grid.Grid_method
-
-def shelf_pack(widths, heights, W):
-    height_upper_bound = 0
-    row_width = 0
-    row_height = 0
-    x, y = [], []
-    for image_width, image_height in zip(widths, heights):
-        if image_width > W:
-            raise ValueError('image width exceeds the collage width')
-        if row_width + image_width > W:
-            height_upper_bound += row_height
-            row_width = 0
-            row_height = 0
-        x.append(row_width)
-        y.append(height_upper_bound)
-        row_width += image_width
-        row_height = max(row_height, image_height)
-    height_upper_bound += row_height
-    return x, y, height_upper_bound
-
+    shelf_pack = _shelf.shelf_pack
+    BL_method = _bl.BL_method
+    bl_candidates = _bl.bl_candidates
+    is_feas = _bl.is_feas
+    MaxRects_method = _maxrects.MaxRects_method
 
 def _optimality_gap_percent(objective, objective_bound):
     if objective is None or objective_bound is None:
@@ -185,163 +176,6 @@ def PuLP_method(pics, W, time_limit=0.0, return_info=False):
         'status_detail': status_text,
     }
     return pics, packed_height, solver_info
-
-
-def _split_free_rectangles(free_rectangles, used):
-    used_x, used_y, used_w, used_h = used
-    used_right = used_x + used_w
-    used_bottom = used_y + used_h
-    split_rectangles = []
-
-    for free_x, free_y, free_w, free_h in free_rectangles:
-        free_right = free_x + free_w
-        free_bottom = free_y + free_h
-        if (
-            used_x >= free_right
-            or used_right <= free_x
-            or used_y >= free_bottom
-            or used_bottom <= free_y
-        ):
-            split_rectangles.append((free_x, free_y, free_w, free_h))
-            continue
-
-        if used_x < free_right and used_right > free_x:
-            if free_y < used_y < free_bottom:
-                split_rectangles.append(
-                    (free_x, free_y, free_w, used_y - free_y)
-                )
-            if used_bottom < free_bottom:
-                split_rectangles.append(
-                    (free_x, used_bottom, free_w, free_bottom - used_bottom)
-                )
-        if used_y < free_bottom and used_bottom > free_y:
-            if free_x < used_x < free_right:
-                split_rectangles.append(
-                    (free_x, free_y, used_x - free_x, free_h)
-                )
-            if used_right < free_right:
-                split_rectangles.append(
-                    (used_right, free_y, free_right - used_right, free_h)
-                )
-
-    unique_rectangles = []
-    seen = set()
-    for rectangle in split_rectangles:
-        if rectangle not in seen:
-            seen.add(rectangle)
-            unique_rectangles.append(rectangle)
-
-    contained = set()
-    for i, rectangle in enumerate(unique_rectangles):
-        x, y, width, height = rectangle
-        for j, other in enumerate(unique_rectangles):
-            if i == j:
-                continue
-            other_x, other_y, other_width, other_height = other
-            if (
-                x >= other_x
-                and y >= other_y
-                and x + width <= other_x + other_width
-                and y + height <= other_y + other_height
-            ):
-                contained.add(i)
-                break
-    return [
-        rectangle
-        for i, rectangle in enumerate(unique_rectangles)
-        if i not in contained
-    ]
-
-
-def _maxrects_pack(widths, heights, W, order, height_bound):
-    if not widths:
-        return [], 0
-
-    free_rectangles = [(0, 0, W, height_bound)]
-    positions = [None] * len(widths)
-    for i in order:
-        image_width = widths[i]
-        image_height = heights[i]
-        candidates = []
-        for free_x, free_y, free_width, free_height in free_rectangles:
-            if image_width <= free_width and image_height <= free_height:
-                leftover_width = free_width - image_width
-                leftover_height = free_height - image_height
-                score = (
-                    min(leftover_width, leftover_height),
-                    max(leftover_width, leftover_height),
-                    free_y,
-                    free_x,
-                )
-                candidates.append((score, (free_x, free_y)))
-        if not candidates:
-            return None
-
-        _, position = min(candidates)
-        positions[i] = position
-        used = (position[0], position[1], image_width, image_height)
-        free_rectangles = _split_free_rectangles(free_rectangles, used)
-
-    packed_height = max(
-        positions[i][1] + heights[i] for i in range(len(widths))
-    )
-    return positions, packed_height
-
-
-def MaxRects_method(pics, W):
-    if type(W) is not int or W <= 0:
-        raise ValueError('MaxRects requires a positive integer collage width')
-    widths = [picture.w for picture in pics]
-    heights = [picture.h for picture in pics]
-    shelf_x, shelf_y, shelf_height = shelf_pack(widths, heights, W)
-    if not pics:
-        return pics, 0
-    indices = list(range(len(pics)))
-    orderings = [
-        indices,
-        sorted(indices, key=lambda i: (-widths[i] * heights[i], i)),
-        sorted(
-            indices,
-            key=lambda i: (-max(widths[i], heights[i]), -min(widths[i], heights[i]), i),
-        ),
-        sorted(indices, key=lambda i: (-heights[i], -widths[i], i)),
-        sorted(indices, key=lambda i: (-widths[i], -heights[i], i)),
-    ]
-
-    def score(positions, height):
-        return height, max(x + w for (x, _), w in zip(positions, widths))
-
-    best_positions = list(zip(shelf_x, shelf_y))
-    best_score = score(best_positions, shelf_height)
-    unique_orders = list(dict.fromkeys(tuple(order) for order in orderings))
-    for order in unique_orders:
-        result = _maxrects_pack(widths, heights, W, order, shelf_height)
-        if result is not None:
-            candidate_score = score(*result)
-            if candidate_score < best_score:
-                best_positions, best_score = result[0], candidate_score
-
-    # Try sorted shelves last so ties preserve the original MaxRects layout.
-    narrow_first = sorted(indices, key=lambda i: (-heights[i], widths[i]))
-    if tuple(narrow_first) not in unique_orders:
-        unique_orders.append(tuple(narrow_first))
-    for order in unique_orders[1:]:  # Input order was packed above.
-        xs, ys, height = shelf_pack(
-            [widths[i] for i in order], [heights[i] for i in order], W
-        )
-        if height > best_score[0]:
-            continue
-        positions = [None] * len(pics)
-        for i, x, y in zip(order, xs, ys):
-            positions[i] = (x, y)
-        candidate_score = score(positions, height)
-        if candidate_score < best_score:
-            best_positions, best_score = positions, candidate_score
-
-    for picture, (x, y) in zip(pics, best_positions):
-        picture.x = x
-        picture.y = y
-    return pics, best_score[0]
 
 
 def CP_SAT_method(pics, W, time_limit=0.0, return_info=False):
@@ -1398,46 +1232,6 @@ def _resize_layout_images(pics):
 
 
 ## BL base solver
-def bl_candidates(i, x, y, w, h):
-    cand = [(0 ,0)]
-    for j in range(i):
-        for k in range(j):
-            cand += [(x[j] + w[j], y[k] + h[k])]
-            cand += [(x[k] + w[k], y[j] + h[j])]
-    for j in range(i):
-        cand += [(0, y[j] + h[j])]
-        cand += [(x[j] + w[j], 0)]
-    return cand
-
-def is_feas (i, p, x, y, w, h, W):
-    if (p[0] < 0) or (W < p[0] + w[i]):
-        return False
-    for j in range(i):
-        if max(p[0], x[j]) < min(p[0] + w[i], x[j] + w[j]):
-            if max(p[1], y[j]) < min(p[1] + h[i], y[j] + h[j]):
-                return False
-    return True
-
-def BL_method(pics,W):
-    w = [p.w for p in pics]
-    h = [p.h for p in pics]
-    x, y = [], []
-    for i in range(len(w)):
-        blfp = []
-        cand = bl_candidates(i, x, y, w, h)
-        for p in cand:
-            if is_feas (i, p, x, y, w, h, W):
-                blfp += [p]
-        min_p = min(blfp, key = lambda v:(v[1], v[0]))
-        x += [min_p [0]]
-        y += [min_p [1]]
-    H = 0
-    for i in range(len(pics)):
-        pics[i].x = x[i]
-        pics[i].y = y[i]
-        H = max(H, pics[i].y + pics[i].h)
-    return pics, H
-
 def validate_layout_geometry(pics, width, height):
     if not isinstance(width, int) or width <= 0:
         raise ValueError('canvas width must be a positive integer')

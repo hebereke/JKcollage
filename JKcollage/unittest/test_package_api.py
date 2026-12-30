@@ -86,3 +86,15 @@ class TestPackageAPI(unittest.TestCase):
         from JKcollage.packing.grid import Grid_method
 
         self.assertIs(JKcollage.Grid_method, Grid_method)
+
+    def test_shelf_bl_and_maxrects_use_extracted_implementations(self):
+        import JKcollage
+        from JKcollage.packing.bl import BL_method, bl_candidates, is_feas
+        from JKcollage.packing.maxrects import MaxRects_method
+        from JKcollage.packing.shelf import shelf_pack
+
+        self.assertIs(JKcollage.shelf_pack, shelf_pack)
+        self.assertIs(JKcollage.BL_method, BL_method)
+        self.assertIs(JKcollage.bl_candidates, bl_candidates)
+        self.assertIs(JKcollage.is_feas, is_feas)
+        self.assertIs(JKcollage.MaxRects_method, MaxRects_method)

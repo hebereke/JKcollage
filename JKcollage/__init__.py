@@ -1,28 +1,26 @@
 from .JKcollage import (
-    BL_method,
     CP_SAT_FLEX_MAX_INTEGER,
     CP_SAT_FLEX_OBJECTIVE_WEIGHTS,
     CP_SAT_FLEX_SCALE_PRECISION,
     CP_SAT_Flex_method,
     CP_SAT_method,
-    MaxRects_method,
     PuLP_method,
-    bl_candidates,
     calculate_layout_statistics,
     draw_result,
     find_image_files,
     format_layout_statistics,
     frame_label_font_size,
-    is_feas,
     main,
-    shelf_pack,
     title,
     validate_layout_geometry,
     validate_title_width,
 )
 from .models import JK, calculate_preferred_sizes, norm
+from .packing.bl import BL_method, bl_candidates, is_feas
 from .packing.bric import BRIC_method
 from .packing.grid import Grid_method
+from .packing.maxrects import MaxRects_method
+from .packing.shelf import shelf_pack
 
 __all__ = [
     "JK",
