@@ -497,12 +497,68 @@ def _bric_alignment(rectangles, width, height):
     )
 
 
-def _bric_shuffle_layout(root, width, height, rectangles, seed):
+def _bric_seams(rectangles, width, height):
+    """Count near-continuations across a cut, in both directions."""
+    starts = {}
+    ends = []
+    for x, y, w, h in rectangles.values():
+        if x:
+            starts.setdefault(('v', y), []).append(x)
+            ends.append(('v', y + h, x))
+        if y:
+            starts.setdefault(('h', x), []).append(y)
+            ends.append(('h', x + w, y))
+    # A cross counts twice. Disconnected segments have no shared endpoint.
+    radius = 0.10 * math.sqrt(width * height / len(rectangles))
+    penalty = 0.0
+    for direction, cut, pos in ends:
+        following = starts.get((direction, cut))
+        if following:
+            gap = min(abs(pos - other) for other in following)
+            penalty += max(0.0, 1 - gap / radius)
+    return penalty / len(rectangles)
+
+
+def _bric_stagger_score(rectangles, width, height, preferred):
+    scales = [
+        math.sqrt(rectangles[i][2] * rectangles[i][3] / (w * h))
+        for i, (w, h) in enumerate(preferred)
+    ]
+    cv = statistics.pstdev(scales) / statistics.mean(scales)
+    worst = math.sqrt(_bric_max_scale_error([math.log(s) for s in scales]))
+    # Keep the original alignment term for long, interrupted lines.
+    # One extra near-crossing per 36 photos costs about as much as
+    # two percentage points of CV (two continuations per crossing).
+    return (
+        _bric_alignment(rectangles, width, height)
+        + 4 * _bric_seams(rectangles, width, height)
+        + 12 * cv + 5 * worst
+    )
+
+
+def _bric_shuffle_layout(root, width, height, rectangles, seed, preferred=None):
     rng = random.Random(seed)
     best = height, rectangles
-    best_alignment = _bric_alignment(rectangles, width, height)
-    for _ in range(32):
-        layout = _bric_layout(_bric_rearrange(root, rng), width)
+    best_root = root
+
+    def score(rects, photo_height):
+        if preferred is None:
+            return _bric_alignment(rects, width, photo_height)
+        return _bric_stagger_score(rects, width, photo_height, preferred)
+
+    best_score = score(rectangles, height)
+    for attempt in range(32 if preferred is None else 96):
+        if attempt < 32:
+            tree = _bric_rearrange(root, rng)
+        else:
+            # Refine one subtree while retaining the other staggered cuts.
+            path = rng.choice(list(_bric_leaf_paths(best_root)))
+            if len(path) < 2:
+                continue
+            path = path[:rng.randrange(1, len(path))]
+            subtree = _bric_node_at(best_root, path)
+            tree = _bric_replace(best_root, path, _bric_rearrange(subtree, rng))
+        layout = _bric_layout(tree, width)
         if layout is None:
             continue
         new_height, candidate = layout
@@ -513,9 +569,10 @@ def _bric_shuffle_layout(root, width, height, rectangles, seed):
             for i, rect in rectangles.items() for axis in (2, 3)
         ):
             continue
-        alignment = _bric_alignment(candidate, width, new_height)
-        if alignment <= best_alignment:
-            best_alignment = alignment
+        value = score(candidate, new_height)
+        if value < best_score or (preferred is None and value == best_score):
+            best_score = value
+            best_root = tree
             best = layout
     return best
 
@@ -530,7 +587,10 @@ def BRIC_method(
     *,
     shuffle=False,
     seed=None,
+    stagger=False,
 ):
+    if stagger and not shuffle:
+        raise ValueError('stagger requires shuffle=True')
     if type(W) is not int or W <= 0:
         raise ValueError('BRIC requires a positive integer collage width')
     if not pics:
@@ -635,7 +695,8 @@ def BRIC_method(
     photo_height = best_rank[1]
     if shuffle:
         photo_height, best_rectangles = _bric_shuffle_layout(
-            best_root, W, photo_height, best_rectangles, seed
+            best_root, W, photo_height, best_rectangles, seed,
+            preferred_pixels if stagger else None,
         )
 
     for index, picture in enumerate(pics):

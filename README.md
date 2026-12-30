@@ -183,6 +183,21 @@ region height within 3%. Some layouts, especially grids of identical squares,
 may only change image order or stay unchanged. The CLI accepts `--seed`
 only with `--method BRIC --bric_shuffle`.
 
+For more staggered boundaries, add `--bric_stagger`:
+
+```sh
+python JKcollage/JKcollage.py --method BRIC --bric_shuffle --bric_stagger --seed 1 --keep_aspect --width 1000 "path/to/Images"
+```
+
+This option scores the same 32 candidates and then tries up to 64 local
+rearrangements of the best tree. It penalizes seams that nearly meet across
+a cut, using 10% of the square root of the mean photo area as the distance
+threshold. It also considers exact alignment, relative scale variation and
+the largest log-scale deviation from the median. These measures can trade
+off against each other. The 8% and 3% limits always refer to the original
+BRIC layout. If no candidate improves the combined score, that layout stays
+unchanged. Omit `--bric_stagger` to reproduce the original shuffle.
+
 BRIC handles `--title` as a fixed-height, full-width band above the photo
 layout. The title is centered in that band and keeps its rendered width and
 height; it is not resized or included as a resizable tree leaf. Its area is
@@ -351,6 +366,7 @@ startup.
 | `--keep_aspect` | off | Preserve each source image's aspect ratio when resizing. |
 | `--method` | `BL` | Packing method: `BL`, `Grid`, `MaxRects`, `CP-SAT`, `CP-SAT-Flex`, `PuLP`, or `BRIC`. |
 | `--bric_shuffle` | off | Rearrange BRIC rows and columns to stagger image boundaries. |
+| `--bric_stagger` | off | Refine near-aligned seams and image sizes. Requires `--method BRIC --bric_shuffle`. |
 | `--seed` | random | Integer seed for `--bric_shuffle`. |
 | `--time_limit` | `0` | Maximum solver time in seconds for `CP-SAT`, `CP-SAT-Flex`, or `PuLP`; `0` means unlimited. Does not affect heuristics. |
 | `--size_tol` | `0.10` | Maximum per-dimension size change for `CP-SAT-Flex`, independent of `--area_tol`. |

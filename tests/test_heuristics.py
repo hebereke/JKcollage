@@ -24,7 +24,7 @@ from JKcollage import (
     frame_label_font_size,
     validate_layout_geometry,
 )
-from JKcollage.packing.bric import _bric_alignment, _bric_max_scale_error
+from JKcollage.packing.bric import _bric_alignment, _bric_max_scale_error, _bric_seams
 from tests.support import source_file
 
 
@@ -484,12 +484,12 @@ class TestBricMethod(unittest.TestCase):
     def test_shuffle_staggers_edges_and_limits_size_changes(self):
         sizes = [(80, 113)] * 24 + [(87, 113)] * 5 + [(113, 80)] * 7
 
-        def layout(seed=None):
+        def layout(seed=None, stagger=False):
             pictures = [self.make_picture(size) for size in sizes]
             title_pic = self.make_picture((760, 30))
             result, height = BRIC_method(
                 pictures, 800, keep_aspect=True, title_pic=title_pic,
-                shuffle=seed is not None, seed=seed,
+                shuffle=seed is not None or stagger, seed=seed, stagger=stagger,
             )
             self.assert_valid_layout(pictures, result, 800, height, title_pic)
             self.assertEqual((title_pic.x, title_pic.y), (20, 0))
@@ -510,6 +510,72 @@ class TestBricMethod(unittest.TestCase):
         for i, rect in original.items():
             for axis in (2, 3):
                 self.assertLessEqual(abs(shuffled[i][axis] - rect[axis]), rect[axis] * 0.08)
+
+        state = random.getstate()
+        new_height, refined = layout(1, True)
+        self.assertEqual((new_height, refined), layout(1, True))
+        self.assertEqual(state, random.getstate())
+        self.assertLess(
+            _bric_seams(refined, 800, new_height),
+            _bric_seams(shuffled, 800, height),
+        )
+        self.assertLessEqual(abs(new_height - old_height), old_height * 0.03)
+        for i, rect in original.items():
+            for axis in (2, 3):
+                self.assertLessEqual(abs(refined[i][axis] - rect[axis]), rect[axis] * 0.08)
+
+    def test_seams_reward_visible_offsets_at_either_resolution(self):
+        def penalty(offset, scale=1):
+            rects = [(0, 0, 100, 100), (100, 0, 100, 100),
+                     (0, 100, 100 + offset, 100), (100 + offset, 100, 100 - offset, 100)]
+            return _bric_seams(
+                {i: tuple(v * scale for v in r) for i, r in enumerate(rects)},
+                200 * scale, 200 * scale,
+            )
+        self.assertGreater(penalty(0), penalty(2))
+        self.assertGreater(penalty(2), penalty(15))
+        self.assertEqual(penalty(2), penalty(2, 5))
+
+    def test_stagger_preserves_aspect_and_perfect_grids(self):
+        for sizes in ([(40, 40)] * 16, [(40, 80)], [(40, 81), (87, 40)],
+                      [(40, 80 + i) for i in range(9)],
+                      [(80 + i, 40) for i in range(9)]):
+            pictures = [self.make_picture(size) for size in sizes]
+            result, height = BRIC_method(
+                pictures, 800, keep_aspect=True, shuffle=True, stagger=True, seed=1,
+            )
+            self.assert_valid_layout(pictures, result, 800, height)
+            for p in pictures:
+                self.assertLessEqual(abs(p.w * p.orig_h - p.h * p.orig_w),
+                                     2 * max(p.orig_w, p.orig_h))
+            if len(sizes) == 16:
+                self.assertEqual([(p.x, p.y, p.w, p.h) for p in pictures],
+                                 [(x, y, 200, 200) for y in range(0, 800, 200)
+                                  for x in range(0, 800, 200)])
+
+    def test_stagger_cli_requires_shuffle_and_stats_preserve_pixels(self):
+        from JKcollage.cli import main
+
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / 'input'
+            folder.mkdir()
+            for i in range(10):
+                Image.new('RGB', (40, 50 + i), (20 * i, 0, 80)).save(folder / f'{i}.jpg')
+            output = Path(root) / 'result.png'
+            args = [str(folder), '--method', 'BRIC', '--bric_stagger',
+                    '--width', '400', '--output', str(output), '--keep_aspect']
+            with contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+                main(args)
+            self.assertIn('--bric_stagger requires', errors.getvalue())
+            args.extend(['--bric_shuffle', '--seed', '1'])
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
+                ImageFont, 'truetype', return_value=ImageFont.load_default()
+            ):
+                main(args)
+                first = output.read_bytes()
+                output.unlink()
+                main(args + ['--stats'])
+                self.assertEqual(first, output.read_bytes())
 
     def test_identical_ordered_inputs_have_deterministic_layouts(self):
         sizes = [(100, 200), (200, 100), (100, 100), (120, 240), (240, 120)]

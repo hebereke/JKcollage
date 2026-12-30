@@ -63,6 +63,8 @@ def build_parser():
         default = 'BL')
     parser.add_argument('--bric_shuffle', action='store_true',
         help='try a fresh BRIC shuffle on each run unless --seed is given')
+    parser.add_argument('--bric_stagger', action='store_true',
+        help='refine --bric_shuffle to break near-aligned seams and balance sizes')
     parser.add_argument('--seed', type=int,
         help='reproduce a shuffled BRIC layout with the same ordered inputs')
     parser.add_argument('--time_limit',\
@@ -99,6 +101,8 @@ def run(args, parser):
         parser.error('--width must be a positive integer')
     if args.bric_shuffle and args.method != 'BRIC':
         parser.error('--bric_shuffle requires --method BRIC')
+    if args.bric_stagger and not args.bric_shuffle:
+        parser.error('--bric_stagger requires --method BRIC --bric_shuffle')
     if args.seed is not None and not args.bric_shuffle:
         parser.error('--seed requires --bric_shuffle')
     if not 0.0 <= args.area_tol < 1.0:
@@ -182,6 +186,7 @@ def run(args, parser):
                 title_pic=title_pic,
                 resample=not args.stats,
                 shuffle=args.bric_shuffle,
+                stagger=args.bric_stagger,
                 seed=args.seed,
             )
             if args.stats:
