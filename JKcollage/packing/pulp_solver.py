@@ -8,6 +8,29 @@ from ._solver_utils import _optimality_gap_percent
 from .shelf import shelf_pack
 
 
+def _initialize_warm_start(
+    x, y, u, v, widths, heights, initial_x, initial_y
+):
+    count = len(widths)
+    for i in range(count):
+        x[i].setInitialValue(initial_x[i])
+        y[i].setInitialValue(initial_y[i])
+        for j in range(count):
+            u[i][j].setInitialValue(0)
+            v[i][j].setInitialValue(0)
+
+    for i in range(count):
+        for j in range(i + 1, count):
+            if initial_x[i] + widths[i] <= initial_x[j]:
+                u[i][j].setInitialValue(1)
+            elif initial_x[j] + widths[j] <= initial_x[i]:
+                u[j][i].setInitialValue(1)
+            elif initial_y[i] + heights[i] <= initial_y[j]:
+                v[i][j].setInitialValue(1)
+            else:
+                v[j][i].setInitialValue(1)
+
+
 def PuLP_method(pics, W, time_limit=0.0, return_info=False):
     if not math.isfinite(time_limit) or time_limit < 0:
         raise ValueError('time limit must be a finite, non-negative number of seconds')
@@ -45,21 +68,9 @@ def PuLP_method(pics, W, time_limit=0.0, return_info=False):
     H.setInitialValue(height_upper_bound)
     m += H
     progress_interval = max(1, N // 10)
-    for i in range(N):
-        x[i].setInitialValue(initial_x[i])
-        y[i].setInitialValue(initial_y[i])
-        for j in range(N):
-            u[i][j].setInitialValue(0)
-            v[i][j].setInitialValue(0)
-            if i < j:
-                if initial_x[i] + w[i] <= initial_x[j]:
-                    u[i][j].setInitialValue(1)
-                elif initial_x[j] + w[j] <= initial_x[i]:
-                    u[j][i].setInitialValue(1)
-                elif initial_y[i] + h[i] <= initial_y[j]:
-                    v[i][j].setInitialValue(1)
-                else:
-                    v[j][i].setInitialValue(1)
+    _initialize_warm_start(
+        x, y, u, v, w, h, initial_x, initial_y
+    )
     for i in range(N):
         for j in range(N):
             m += x[i] + w[i] <= x[j] + W * (1-u[i][j])

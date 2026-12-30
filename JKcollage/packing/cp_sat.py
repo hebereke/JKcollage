@@ -7,10 +7,20 @@ from .maxrects import MaxRects_method
 def CP_SAT_method(pics, W, time_limit=0.0, return_info=False):
     if not math.isfinite(time_limit) or time_limit < 0:
         raise ValueError('time limit must be a finite, non-negative number of seconds')
+    if not pics:
+        if not return_info:
+            return pics, 0
+        return pics, 0, {
+            'solver_status': 'Optimal',
+            'time_limit_reached': False,
+            'objective': 0.0,
+            'objective_bound': 0.0,
+            'optimality_gap_percent': 0.0,
+            'fallback_method': None,
+            'status_detail': 'EMPTY_INPUT',
+        }
     from ortools.sat.python import cp_model
 
-    if not pics:
-        return pics, 0
     pics, initial_height = MaxRects_method(pics, W)
     widths = [picture.w for picture in pics]
     heights = [picture.h for picture in pics]

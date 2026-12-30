@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 from JKcollage.packing.bric import _bric_alignment, _bric_max_scale_error
+from JKcollage.packing import cp_sat
 from JKcollage.packing import pulp_solver
 
 source_file = Path(__file__).resolve().parents[1] / 'JKcollage.py'
@@ -144,6 +145,102 @@ class TestTitle(unittest.TestCase):
 
 
 class TestPuLPMethod(unittest.TestCase):
+    def test_shelf_layout_has_a_complete_feasible_warm_start(self):
+        cases = [
+            ('reverse horizontal reproduction', [(6, 4), (4, 4), (5, 4)], 10),
+            ('forward horizontal', [(4, 4), (6, 4)], 10),
+            ('vertical', [(10, 4), (10, 5)], 10),
+            ('multiple shelf rows', [(6, 3), (4, 3), (5, 3), (5, 3)], 10),
+            ('mixed dimensions', [(6, 4), (4, 5), (5, 4), (5, 3), (2, 6)], 10),
+            ('single rectangle', [(6, 4)], 10),
+        ]
+        for name, sizes, width in cases:
+            with self.subTest(case=name):
+                pictures = [
+                    SimpleNamespace(w=w, h=h, x=0, y=0)
+                    for w, h in sizes
+                ]
+                captured = {}
+
+                def capture_solve(problem, solver):
+                    variables = {
+                        variable.name: variable
+                        for variable in problem.variables()
+                    }
+                    initial_values = {
+                        name: variable.varValue
+                        for name, variable in variables.items()
+                    }
+                    count = len(sizes)
+                    positions = [
+                        (
+                            initial_values['x{:03d}'.format(i)],
+                            initial_values['y{:03d}'.format(i)],
+                        )
+                        for i in range(count)
+                    ]
+                    height = initial_values['H']
+                    if name == 'reverse horizontal reproduction':
+                        self.assertEqual(
+                            positions,
+                            [(0, 0), (6, 0), (0, 4)],
+                        )
+                    for i, (x, y) in enumerate(positions):
+                        image_width, image_height = sizes[i]
+                        self.assertGreaterEqual(x, 0)
+                        self.assertGreaterEqual(y, 0)
+                        self.assertLessEqual(x + image_width, width)
+                        self.assertLessEqual(y + image_height, height)
+                    self.assertEqual(
+                        height,
+                        max(y + image_height for (_, y), (_, image_height)
+                            in zip(positions, sizes)),
+                    )
+                    for i in range(count):
+                        for j in range(i + 1, count):
+                            u_ij = initial_values['u{:03d}{:03d}'.format(i, j)]
+                            u_ji = initial_values['u{:03d}{:03d}'.format(j, i)]
+                            v_ij = initial_values['v{:03d}{:03d}'.format(i, j)]
+                            v_ji = initial_values['v{:03d}{:03d}'.format(j, i)]
+                            self.assertGreaterEqual(u_ij + u_ji + v_ij + v_ji, 1)
+                            x_i, y_i = positions[i]
+                            x_j, y_j = positions[j]
+                            if u_ij:
+                                self.assertLessEqual(x_i + sizes[i][0], x_j)
+                            if u_ji:
+                                self.assertLessEqual(x_j + sizes[j][0], x_i)
+                            if v_ij:
+                                self.assertLessEqual(y_i + sizes[i][1], y_j)
+                            if v_ji:
+                                self.assertLessEqual(y_j + sizes[j][1], y_i)
+                    captured.update(initial_values)
+                    return SimpleNamespace(
+                        has_solution=True,
+                        status=pulp_solver.LpSolveStatus.Optimal,
+                        objective=height,
+                        best_bound=height,
+                        status_str='Optimal',
+                    )
+
+                with mock.patch.object(
+                    pulp_solver.LpProblem,
+                    'solve',
+                    new=capture_solve,
+                ):
+                    with mock.patch.object(pulp_solver, 'COIN_CMD'):
+                        PuLP_method(pictures, width)
+
+                if name == 'reverse horizontal reproduction':
+                    self.assertEqual(captured['u002001'], 1)
+                    self.assertEqual(captured['u001002'], 0)
+                elif name == 'forward horizontal':
+                    self.assertEqual(captured['u000001'], 1)
+                elif name == 'vertical':
+                    self.assertEqual(captured['v000001'], 1)
+                elif name == 'single rectangle':
+                    self.assertEqual(captured['u000000'], 0)
+                    self.assertEqual(captured['v000000'], 0)
+
     def test_vertical_packing_can_exceed_container_width(self):
         class Picture:
             def __init__(self):
@@ -336,6 +433,50 @@ class TestMaxRectsMethod(unittest.TestCase):
 
 
 class TestCpSatMethod(unittest.TestCase):
+    def test_empty_input_return_shapes_and_solver_info(self):
+        with mock.patch.object(
+            cp_sat, 'MaxRects_method'
+        ) as maxrects:
+            with mock.patch(
+                'ortools.sat.python.cp_model.CpSolver'
+            ) as solver:
+                self.assertEqual(CP_SAT_method([], 10), ([], 0))
+                pictures, height, info = CP_SAT_method(
+                    [], 10, return_info=True
+                )
+
+        self.assertEqual(pictures, [])
+        self.assertEqual(height, 0)
+        self.assertEqual(
+            set(info),
+            {
+                'solver_status',
+                'time_limit_reached',
+                'objective',
+                'objective_bound',
+                'optimality_gap_percent',
+                'fallback_method',
+                'status_detail',
+            },
+        )
+        self.assertEqual(info['solver_status'], 'Optimal')
+        self.assertFalse(info['time_limit_reached'])
+        self.assertEqual(info['objective'], 0.0)
+        self.assertEqual(info['objective_bound'], 0.0)
+        self.assertEqual(info['optimality_gap_percent'], 0.0)
+        self.assertIsNone(info['fallback_method'])
+        self.assertEqual(info['status_detail'], 'EMPTY_INPUT')
+        maxrects.assert_not_called()
+        solver.assert_not_called()
+
+    def test_empty_input_still_rejects_invalid_time_limits(self):
+        for time_limit in (-1, math.inf, math.nan):
+            with self.subTest(time_limit=time_limit):
+                with self.assertRaisesRegex(ValueError, 'finite, non-negative'):
+                    CP_SAT_method(
+                        [], 10, time_limit=time_limit, return_info=True
+                    )
+
     def test_solves_a_layout_whose_height_exceeds_its_width(self):
         class Picture:
             def __init__(self):
