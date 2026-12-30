@@ -33,7 +33,9 @@ class JK(PIL.Image.Image):
         self.p = self.p.resize((self.w, self.h), PIL.Image.LANCZOS)
         return True
 
-def norm(pics, W, area_tol=0.0, keep_aspect=False, reserved_area=0.0):
+def calculate_preferred_sizes(
+    pics, W, area_tol=0.0, keep_aspect=False, reserved_area=0.0
+):
     expect_area = W ** 2 - reserved_area
     if expect_area < 0:
         raise ValueError('reserved_area is too much large')
@@ -42,29 +44,45 @@ def norm(pics, W, area_tol=0.0, keep_aspect=False, reserved_area=0.0):
         num[p.type-1] += 1
     desired_width = math.sqrt(expect_area / (2 * (num[0] + num[1] + 2 * num[2])))
     unit_width = math.floor(math.sqrt(1-area_tol) * desired_width)
+    preferred_sizes = []
     for p in pics:
         if p.type == 1:
             ratio = unit_width / p.w
-            p.w = unit_width
             if keep_aspect:
-                p.h = math.floor(ratio * p.h)
+                preferred_sizes.append(
+                    (unit_width, math.floor(ratio * p.h))
+                )
             else:
-                p.h = 2 * unit_width
+                preferred_sizes.append((unit_width, 2 * unit_width))
         elif p.type == 2:
             ratio = unit_width / p.h
             if keep_aspect:
-                p.w = math.floor(ratio * p.w)
+                preferred_sizes.append(
+                    (math.floor(ratio * p.w), unit_width)
+                )
             else:
-                p.w = 2 * unit_width
-            p.h = unit_width
+                preferred_sizes.append((2 * unit_width, unit_width))
         elif p.type == 3:
             ratio = 2 * unit_width / max(p.w, p.h)
             if keep_aspect:
-                p.w = math.floor(ratio * p.w)
-                p.h = math.floor(ratio * p.h)
+                preferred_sizes.append(
+                    (
+                        math.floor(ratio * p.w),
+                        math.floor(ratio * p.h),
+                    )
+                )
             else:
-                p.w = 2 * unit_width
-                p.h = 2 * unit_width
+                preferred_sizes.append((2 * unit_width, 2 * unit_width))
+    return preferred_sizes, unit_width
+
+
+def norm(pics, W, area_tol=0.0, keep_aspect=False, reserved_area=0.0):
+    preferred_sizes, unit_width = calculate_preferred_sizes(
+        pics, W, area_tol, keep_aspect, reserved_area
+    )
+    for p, (width, height) in zip(pics, preferred_sizes):
+        p.w = width
+        p.h = height
         p.resize()
     return unit_width
 
@@ -409,6 +427,472 @@ def CP_SAT_method(pics, W, time_limit=0.0):
         picture.y = solver.Value(y_vars[i])
     return pics, solver.Value(height)
 
+
+class _BricNode:
+    __slots__ = ('index', 'left', 'right', 'horizontal', 'ratio')
+
+    def __init__(
+        self, ratio, index=None, left=None, right=None, horizontal=None
+    ):
+        self.index = index
+        self.left = left
+        self.right = right
+        self.horizontal = horizontal
+        self.ratio = ratio
+
+
+def _bric_leaf(index, ratio):
+    return _BricNode(ratio, index=index)
+
+
+def _bric_merge(left, right, horizontal):
+    if horizontal:
+        ratio = left.ratio + right.ratio
+    else:
+        ratio = 1.0 / (1.0 / left.ratio + 1.0 / right.ratio)
+    return _BricNode(
+        ratio,
+        left=left,
+        right=right,
+        horizontal=horizontal,
+    )
+
+
+def _bric_tree_key(node):
+    if node.index is not None:
+        return (0, node.index)
+    return (
+        1,
+        0 if node.horizontal else 1,
+        _bric_tree_key(node.left),
+        _bric_tree_key(node.right),
+    )
+
+
+def _bric_replace(node, path, replacement):
+    if not path:
+        return replacement
+    if path[0] == 0:
+        return _bric_merge(
+            _bric_replace(node.left, path[1:], replacement),
+            node.right,
+            node.horizontal,
+        )
+    return _bric_merge(
+        node.left,
+        _bric_replace(node.right, path[1:], replacement),
+        node.horizontal,
+    )
+
+
+def _bric_neighbors(root, path=(), node=None):
+    if node is None:
+        node = root
+    if node.index is not None:
+        return
+    yield _bric_replace(
+        root,
+        path,
+        _bric_merge(node.left, node.right, not node.horizontal),
+    )
+    yield _bric_replace(
+        root,
+        path,
+        _bric_merge(node.right, node.left, node.horizontal),
+    )
+
+    if node.left.index is None:
+        for horizontal in (False, True):
+            inner = _bric_merge(
+                node.left.right, node.right, horizontal
+            )
+            yield _bric_replace(
+                root,
+                path,
+                _bric_merge(node.left.left, inner, node.horizontal),
+            )
+    if node.right.index is None:
+        for horizontal in (False, True):
+            inner = _bric_merge(
+                node.left, node.right.left, horizontal
+            )
+            yield _bric_replace(
+                root,
+                path,
+                _bric_merge(inner, node.right.right, node.horizontal),
+            )
+
+    yield from _bric_neighbors(root, path + (0,), node.left)
+    yield from _bric_neighbors(root, path + (1,), node.right)
+
+
+def _bric_build_tree(order, ratios, rng):
+    if len(order) == 1:
+        index = order[0]
+        return _bric_leaf(index, ratios[index])
+    middle = len(order) // 2
+    left = _bric_build_tree(order[:middle], ratios, rng)
+    right = _bric_build_tree(order[middle:], ratios, rng)
+    return _bric_merge(left, right, bool(rng.getrandbits(1)))
+
+
+def _bric_leaf_paths(node, path=()):
+    if node.index is not None:
+        yield path
+        return
+    yield from _bric_leaf_paths(node.left, path + (0,))
+    yield from _bric_leaf_paths(node.right, path + (1,))
+
+
+def _bric_node_at(root, path):
+    node = root
+    for direction in path:
+        node = node.left if direction == 0 else node.right
+    return node
+
+
+def _bric_build_incremental_tree(order, ratios, rng):
+    root = _bric_leaf(order[0], ratios[order[0]])
+    for index in order[1:]:
+        paths = list(_bric_leaf_paths(root))
+        path = paths[rng.randrange(len(paths))]
+        existing = _bric_node_at(root, path)
+        new_leaf = _bric_leaf(index, ratios[index])
+        if rng.getrandbits(1):
+            left, right = existing, new_leaf
+        else:
+            left, right = new_leaf, existing
+        root = _bric_replace(
+            root,
+            path,
+            _bric_merge(left, right, bool(rng.getrandbits(1))),
+        )
+    return root
+
+
+def _bric_layout(root, width):
+    height = int(math.floor(width / root.ratio + 0.5))
+    if height < 1:
+        return None
+
+    rectangles = {}
+
+    def place(node, x, y, rect_width, rect_height):
+        if rect_width < 1 or rect_height < 1:
+            return False
+        if node.index is not None:
+            rectangles[node.index] = (x, y, rect_width, rect_height)
+            return True
+
+        if node.horizontal:
+            left_width = int(
+                math.floor(
+                    rect_width * node.left.ratio / node.ratio + 0.5
+                )
+            )
+            if left_width < 1 or left_width >= rect_width:
+                return False
+            return (
+                place(
+                    node.left,
+                    x,
+                    y,
+                    left_width,
+                    rect_height,
+                )
+                and place(
+                    node.right,
+                    x + left_width,
+                    y,
+                    rect_width - left_width,
+                    rect_height,
+                )
+            )
+
+        top_height = int(
+            math.floor(
+                rect_height * node.ratio / node.left.ratio + 0.5
+            )
+        )
+        if top_height < 1 or top_height >= rect_height:
+            return False
+        return (
+            place(
+                node.left,
+                x,
+                y,
+                rect_width,
+                top_height,
+            )
+            and place(
+                node.right,
+                x,
+                y + top_height,
+                rect_width,
+                rect_height - top_height,
+            )
+        )
+
+    if not place(root, 0, 0, width, height):
+        return None
+    return height, rectangles
+
+
+def _bric_score(root, width, preferred, title_area, title_height):
+    layout = _bric_layout(root, width)
+    if layout is None:
+        return None
+    photo_height, rectangles = layout
+    if len(rectangles) != len(preferred):
+        return None
+
+    preferred_areas = [
+        preferred_width * preferred_height
+        for preferred_width, preferred_height, _ in preferred
+    ]
+    total_preferred_area = sum(preferred_areas)
+    actual_areas = [
+        rectangles[index][2] * rectangles[index][3]
+        for index in range(len(preferred))
+    ]
+    total_actual_area = sum(actual_areas)
+    if total_preferred_area <= 0 or total_actual_area <= 0:
+        return None
+
+    relative_area_error = 0.0
+    log_scales = []
+    scale_extreme_error = 0.0
+    aspect_rounding_error = 0.0
+    for index, (preferred_width, preferred_height, _) in enumerate(preferred):
+        rect_width, rect_height = rectangles[index][2:]
+        scale_x = rect_width / preferred_width
+        scale_y = rect_height / preferred_height
+        log_scale_x = math.log(scale_x)
+        log_scale_y = math.log(scale_y)
+        log_scale = (log_scale_x + log_scale_y) / 2.0
+        log_scales.append(log_scale)
+
+        preferred_share = preferred_areas[index] / total_preferred_area
+        actual_share = actual_areas[index] / total_actual_area
+        relative_area_error += math.log(actual_share / preferred_share) ** 2
+        scale_extreme_error += max(
+            0.0,
+            abs(log_scale) - math.log(2.0),
+        ) ** 2
+        aspect_rounding_error += (log_scale_x - log_scale_y) ** 2
+
+    count = len(preferred)
+    relative_area_error /= count
+    scale_extreme_error /= count
+    aspect_rounding_error /= count
+    mean_log_scale = sum(log_scales) / count
+    global_scale_error = (
+        1.25 * max(0.0, -mean_log_scale)
+        + max(0.0, mean_log_scale)
+    ) ** 2
+
+    canvas_height = title_height + photo_height
+    canvas_area = width * canvas_height
+    unused_area = max(
+        0.0,
+        (canvas_area - title_area - total_actual_area) / canvas_area,
+    )
+    score = (
+        0.40 * relative_area_error
+        + 0.30 * global_scale_error
+        + 0.20 * scale_extreme_error
+        + 0.05 * unused_area
+        + 0.05 * aspect_rounding_error
+    )
+    return score, photo_height, rectangles
+
+
+def _bric_rank(root, width, preferred, title_area, title_height):
+    score_result = _bric_score(
+        root, width, preferred, title_area, title_height
+    )
+    if score_result is None:
+        return None, None
+    score, height, rectangles = score_result
+    return (score, height, _bric_tree_key(root)), rectangles
+
+
+def _bric_improve(root, width, preferred, title_area, title_height):
+    rank, rectangles = _bric_rank(
+        root, width, preferred, title_area, title_height
+    )
+    if rank is None:
+        return root, None, None
+
+    for _ in range(2):
+        best_root = root
+        best_rank = rank
+        best_rectangles = rectangles
+        for candidate in _bric_neighbors(root):
+            candidate_rank, candidate_rectangles = _bric_rank(
+                candidate,
+                width,
+                preferred,
+                title_area,
+                title_height,
+            )
+            if candidate_rank is not None and candidate_rank < best_rank:
+                best_root = candidate
+                best_rank = candidate_rank
+                best_rectangles = candidate_rectangles
+        if best_root is root:
+            break
+        root = best_root
+        rank = best_rank
+        rectangles = best_rectangles
+    return root, rank, rectangles
+
+
+def BRIC_method(pics, W, area_tol=0.0, keep_aspect=False, title_pic=None):
+    if type(W) is not int or W <= 0:
+        raise ValueError('BRIC requires a positive integer collage width')
+    if not math.isfinite(area_tol) or not 0.0 <= area_tol < 1.0:
+        raise ValueError('area tolerance must be in the range [0, 1)')
+    if not pics:
+        raise ValueError('BRIC requires at least one source image')
+
+    for picture in pics:
+        if picture.orig_w <= 0 or picture.orig_h <= 0:
+            raise ValueError('source image dimensions must be positive')
+
+    title_area = 0
+    title_height = 0
+    if title_pic is not None:
+        title_width = title_pic.orig_w
+        title_height = title_pic.orig_h
+        if title_width <= 0 or title_height <= 0:
+            raise ValueError('title dimensions must be positive')
+        if title_width > W:
+            raise ValueError('title box width exceeds the collage width')
+        title_area = title_width * title_height
+
+    preferred_pixels, unit_width = calculate_preferred_sizes(
+        pics,
+        W,
+        area_tol=area_tol,
+        keep_aspect=keep_aspect,
+        reserved_area=title_area,
+    )
+    if unit_width < 1:
+        raise ValueError(
+            'BRIC preferred image sizes round to zero; increase --width '
+            'or lower --area_tol'
+        )
+
+    preferred = []
+    for picture, (pixel_width, pixel_height) in zip(pics, preferred_pixels):
+        original_width = picture.orig_w
+        original_height = picture.orig_h
+        if original_width <= 0 or original_height <= 0:
+            raise ValueError('source image dimensions must be positive')
+        if keep_aspect:
+            if picture.type == 1:
+                preferred_scale = unit_width / original_width
+            elif picture.type == 2:
+                preferred_scale = unit_width / original_height
+            else:
+                preferred_scale = (
+                    2 * unit_width / max(original_width, original_height)
+                )
+            preferred_width = original_width * preferred_scale
+            preferred_height = original_height * preferred_scale
+            ratio = original_width / original_height
+        else:
+            preferred_width = pixel_width
+            preferred_height = pixel_height
+            ratio = preferred_width / preferred_height
+        if preferred_width <= 0 or preferred_height <= 0 or ratio <= 0:
+            raise ValueError(
+                'BRIC preferred image dimensions must be positive'
+            )
+        preferred.append((preferred_width, preferred_height, ratio))
+
+    ratios = [spec[2] for spec in preferred]
+    orders = [
+        list(range(len(pics))),
+        sorted(
+            range(len(pics)),
+            key=lambda index: (
+                -preferred[index][0] * preferred[index][1],
+                index,
+            ),
+        ),
+        sorted(
+            range(len(pics)),
+            key=lambda index: (ratios[index], index),
+        ),
+        sorted(
+            range(len(pics)),
+            key=lambda index: (-ratios[index], index),
+        ),
+    ]
+    for seed in range(4):
+        order = list(range(len(pics)))
+        random.Random(73129 + seed).shuffle(order)
+        orders.append(order)
+
+    best_rank = None
+    best_rectangles = None
+    for order_index, order in enumerate(orders):
+        roots = [
+            _bric_build_tree(
+                order,
+                ratios,
+                random.Random(9127 + order_index),
+            )
+        ]
+        if order_index >= 4:
+            roots.append(
+                _bric_build_incremental_tree(
+                    order,
+                    ratios,
+                    random.Random(19211 + order_index),
+                )
+            )
+        for root in roots:
+            root, rank, rectangles = _bric_improve(
+                root,
+                W,
+                preferred,
+                title_area,
+                title_height,
+            )
+            if rank is not None and (best_rank is None or rank < best_rank):
+                best_rank = rank
+                best_rectangles = rectangles
+
+    if best_rectangles is None:
+        raise ValueError(
+            'BRIC could not produce a positive-pixel layout at this width'
+        )
+
+    for index, picture in enumerate(pics):
+        x, y, image_width, image_height = best_rectangles[index]
+        picture.x = int(x)
+        picture.y = int(y + title_height)
+        picture.w = int(image_width)
+        picture.h = int(image_height)
+        picture.p = picture.orig_p.resize(
+            (picture.w, picture.h),
+            PIL.Image.LANCZOS,
+        )
+
+    output_pics = list(pics)
+    if title_pic is not None:
+        title_pic.x = (W - title_pic.orig_w) // 2
+        title_pic.y = 0
+        title_pic.w = title_pic.orig_w
+        title_pic.h = title_pic.orig_h
+        title_pic.p = title_pic.orig_p
+        output_pics.append(title_pic)
+    return output_pics, best_rank[1] + title_height
+
+
 ## BL base solver
 def bl_candidates(i, x, y, w, h):
     cand = [(0 ,0)]
@@ -480,6 +964,11 @@ def draw_result(pics, H, W, output, *,\
     if display_result:
         im.show()
 
+
+def frame_label_font_size(unit_width):
+    return max(1, min(24, int(math.floor(0.6 * unit_width))))
+
+
 def title(text, font, size):
     font = PIL.ImageFont.truetype(font, size)
     # text box width and height
@@ -536,7 +1025,8 @@ if __name__=='__main__':
         help = 'keep original image aspect ratio', action = 'store_true')
     parser.add_argument('--method',\
         help = 'specify packing method',
-        choices = ('PuLP', 'BL', 'MaxRects', 'CP-SAT'), default = 'BL')
+        choices = ('PuLP', 'BL', 'MaxRects', 'CP-SAT', 'BRIC'),
+        default = 'BL')
     parser.add_argument('--time_limit',\
         help = 'maximum PuLP or CP-SAT solver time in seconds; 0 means no limit',
         type = float, default = 0.0, metavar = 'SECONDS')
@@ -567,7 +1057,16 @@ if __name__=='__main__':
     for image_path in find_image_files(args.folders, args.recursive):
         pics.append(JK(PIL.Image.open(image_path)))
     if args.image_num is not None:
-        pics = [pics[i] for i in range(args.image_num)]
+        if args.method == 'BRIC':
+            if args.image_num < 1:
+                parser.error('--image_num must be positive for BRIC')
+            if args.image_num > len(pics):
+                parser.error(
+                    '--image_num exceeds the number of discovered images'
+                )
+            pics = pics[:args.image_num]
+        else:
+            pics = [pics[i] for i in range(args.image_num)]
     if args.title:
         title_im = title(args.title_text, args.title_font, args.title_size)
         try:
@@ -577,28 +1076,60 @@ if __name__=='__main__':
         title_area = title_im.width * title_im.height
     else:
         title_area = 0.0
-    uw = norm(pics, args.width, area_tol = args.area_tol,\
-        keep_aspect = args.keep_aspect, reserved_area = title_area)
-    if args.title:
-        title_order = random.choice([i for i in range(len(pics))])
-        orig_pics = pics
-        pics = []
-        for i in range(len(orig_pics)):
-            if i==title_order:
-                pics.append(JK(title_im))
-            pics.append(orig_pics[i])
-    if args.method == 'PuLP':
-        pics, height = PuLP_method(pics, args.width, time_limit=args.time_limit)
-    elif args.method == 'CP-SAT':
-        pics, height = CP_SAT_method(pics, args.width, time_limit=args.time_limit)
-    elif args.method == 'MaxRects':
-        pics, height = MaxRects_method(pics, args.width)
-    elif args.method == 'BL':
-        pics, height = BL_method(pics, args.width)
+    if args.method == 'BRIC':
+        title_pic = JK(title_im) if args.title else None
+        try:
+            if not pics:
+                raise ValueError('BRIC requires at least one source image')
+            _, unit_width = calculate_preferred_sizes(
+                pics,
+                args.width,
+                area_tol=args.area_tol,
+                keep_aspect=args.keep_aspect,
+                reserved_area=title_area,
+            )
+            pics, height = BRIC_method(
+                pics,
+                args.width,
+                area_tol=args.area_tol,
+                keep_aspect=args.keep_aspect,
+                title_pic=title_pic,
+            )
+        except ValueError as error:
+            parser.error(str(error))
+    else:
+        unit_width = norm(
+            pics,
+            args.width,
+            area_tol=args.area_tol,
+            keep_aspect=args.keep_aspect,
+            reserved_area=title_area,
+        )
+        if args.title:
+            title_order = random.choice([i for i in range(len(pics))])
+            orig_pics = pics
+            pics = []
+            for i in range(len(orig_pics)):
+                if i == title_order:
+                    pics.append(JK(title_im))
+                pics.append(orig_pics[i])
+        if args.method == 'PuLP':
+            pics, height = PuLP_method(
+                pics, args.width, time_limit=args.time_limit
+            )
+        elif args.method == 'CP-SAT':
+            pics, height = CP_SAT_method(
+                pics, args.width, time_limit=args.time_limit
+            )
+        elif args.method == 'MaxRects':
+            pics, height = MaxRects_method(pics, args.width)
+        elif args.method == 'BL':
+            pics, height = BL_method(pics, args.width)
+    font_size = frame_label_font_size(unit_width)
     draw_result(pics, height, args.width, args.output,\
         display_result = args.display_result,\
         bg = args.background_color,\
-        font_size = min(24, int(math.floor(0.6*uw))),\
+        font_size = font_size,\
         font_name = args.title_font,\
         frame_width = args.frame_width,\
         frame_only = args.frame_only)

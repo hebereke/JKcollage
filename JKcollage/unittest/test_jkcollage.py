@@ -15,6 +15,9 @@ spec.loader.exec_module(jkcollage)
 PuLP_method = jkcollage.PuLP_method
 MaxRects_method = jkcollage.MaxRects_method
 CP_SAT_method = jkcollage.CP_SAT_method
+BRIC_method = jkcollage.BRIC_method
+BL_method = jkcollage.BL_method
+calculate_preferred_sizes = jkcollage.calculate_preferred_sizes
 find_image_files = jkcollage.find_image_files
 norm = jkcollage.norm
 title = jkcollage.title
@@ -181,6 +184,237 @@ class TestCpSatMethod(unittest.TestCase):
 
         self.assertEqual(height, 12)
         self.assertEqual({(p.x, p.y) for p in pictures}, {(0, 0), (0, 6)})
+
+
+class TestBricMethod(unittest.TestCase):
+    def make_picture(self, size):
+        source = jkcollage.PIL.Image.new('RGB', size, 'blue')
+        return jkcollage.JK(source)
+
+    def pack(self, sizes, width, keep_aspect=False, title_pic=None, area_tol=0):
+        pictures = [self.make_picture(size) for size in sizes]
+        title_area = (
+            title_pic.orig_w * title_pic.orig_h
+            if title_pic is not None
+            else 0
+        )
+        _, unit_width = calculate_preferred_sizes(
+            pictures,
+            width,
+            area_tol=area_tol,
+            keep_aspect=keep_aspect,
+            reserved_area=title_area,
+        )
+        result, height = BRIC_method(
+            pictures,
+            width,
+            area_tol=area_tol,
+            keep_aspect=keep_aspect,
+            title_pic=title_pic,
+        )
+        return pictures, result, height, unit_width
+
+    def assert_valid_layout(self, pictures, result, width, height, title_pic=None):
+        expected = list(pictures)
+        if title_pic is not None:
+            expected.append(title_pic)
+        self.assertEqual(len(result), len(expected))
+        self.assertEqual(
+            {id(picture) for picture in result},
+            {id(picture) for picture in expected},
+        )
+
+        for picture in result:
+            self.assertIsInstance(picture.x, int)
+            self.assertIsInstance(picture.y, int)
+            self.assertIsInstance(picture.w, int)
+            self.assertIsInstance(picture.h, int)
+            self.assertGreater(picture.w, 0)
+            self.assertGreater(picture.h, 0)
+            self.assertGreaterEqual(picture.x, 0)
+            self.assertGreaterEqual(picture.y, 0)
+            self.assertLessEqual(picture.x + picture.w, width)
+            self.assertLessEqual(picture.y + picture.h, height)
+            self.assertEqual(picture.p.size, (picture.w, picture.h))
+
+        for index, first in enumerate(result):
+            for second in result[index + 1:]:
+                overlaps = (
+                    first.x < second.x + second.w
+                    and second.x < first.x + first.w
+                    and first.y < second.y + second.h
+                    and second.y < first.y + first.h
+                )
+                self.assertFalse(overlaps)
+
+        photo_height = height - (title_pic.h if title_pic is not None else 0)
+        self.assertEqual(
+            sum(picture.w * picture.h for picture in pictures),
+            width * photo_height,
+        )
+
+    def test_single_square_keeps_normalized_shape(self):
+        pictures, result, height, unit_width = self.pack([(100, 100)], 997)
+
+        self.assertEqual(height, 997)
+        self.assertEqual((pictures[0].w, pictures[0].h), (997, 997))
+        self.assertGreater(unit_width, 0)
+        self.assert_valid_layout(pictures, result, 997, height)
+
+    def test_single_portrait_keeps_normalized_shape(self):
+        pictures, result, height, _ = self.pack([(100, 200)], 997)
+
+        self.assertEqual((pictures[0].w, pictures[0].h), (997, 1994))
+        self.assert_valid_layout(pictures, result, 997, height)
+
+    def test_single_landscape_keeps_normalized_shape(self):
+        pictures, result, height, _ = self.pack([(200, 100)], 997)
+
+        self.assertEqual((pictures[0].w, pictures[0].h), (997, 499))
+        self.assert_valid_layout(pictures, result, 997, height)
+
+    def test_two_square_images_pack_without_gaps_or_overlaps(self):
+        pictures, result, height, _ = self.pack([(100, 100)] * 2, 997)
+
+        self.assert_valid_layout(pictures, result, 997, height)
+
+    def test_odd_number_of_mixed_images_is_fully_packed(self):
+        sizes = [(100, 200), (200, 100), (100, 100), (120, 240), (240, 120)]
+        pictures, result, height, _ = self.pack(sizes, 997)
+
+        self.assert_valid_layout(pictures, result, 997, height)
+
+    def test_keep_aspect_preserves_original_ratio_to_pixel_rounding(self):
+        pictures, result, height, _ = self.pack(
+            [(137, 211)], 997, keep_aspect=True
+        )
+        picture = pictures[0]
+        expected_ratio = picture.orig_w / picture.orig_h
+
+        self.assertLessEqual(
+            abs(picture.w - expected_ratio * picture.h),
+            expected_ratio / 2.0 + 1e-9,
+        )
+        self.assertEqual(picture.orig_p.size, (137, 211))
+        self.assert_valid_layout(pictures, result, 997, height)
+
+    def test_mixed_normalized_shapes_remain_close_to_their_targets(self):
+        pictures, result, height, _ = self.pack(
+            [(100, 200), (200, 100), (100, 100)], 997
+        )
+
+        for picture, (target_width, target_height) in zip(
+            pictures, ((1, 2), (2, 1), (1, 1))
+        ):
+            self.assertLessEqual(
+                abs(picture.w * target_height - picture.h * target_width),
+                2,
+            )
+        self.assert_valid_layout(pictures, result, 997, height)
+
+    def test_fixed_title_is_centered_and_not_resized(self):
+        pictures = [self.make_picture((100, 200)), self.make_picture((200, 100))]
+        title_pic = self.make_picture((31, 7))
+        title_size = title_pic.orig_p.size
+
+        result, height = BRIC_method(
+            pictures,
+            97,
+            title_pic=title_pic,
+        )
+
+        self.assertEqual(title_pic.p.size, title_size)
+        self.assertEqual((title_pic.w, title_pic.h), title_size)
+        self.assertEqual(title_pic.x, (97 - title_size[0]) // 2)
+        self.assertEqual(title_pic.y, 0)
+        self.assertTrue(all(picture.y >= title_size[1] for picture in pictures))
+        self.assert_valid_layout(
+            pictures, result, 97, height, title_pic=title_pic
+        )
+
+    def test_small_width_produces_positive_integer_rectangles(self):
+        pictures, result, height, _ = self.pack(
+            [(100, 200), (200, 100), (100, 100)], 11
+        )
+
+        self.assert_valid_layout(pictures, result, 11, height)
+
+    def test_area_tolerance_changes_preferred_scale_without_resampling_source(self):
+        pictures = [self.make_picture((100, 100))]
+        original = pictures[0].orig_p
+
+        _, unit_width = calculate_preferred_sizes(
+            pictures,
+            100,
+            area_tol=0.36,
+        )
+        result, _ = BRIC_method(
+            pictures,
+            100,
+            area_tol=0.36,
+        )
+
+        self.assertLess(unit_width, 50)
+        self.assertIs(pictures[0].orig_p, original)
+        self.assertEqual(original.size, (100, 100))
+        self.assertIs(result[0], pictures[0])
+
+    def test_identical_ordered_inputs_have_deterministic_layouts(self):
+        sizes = [(100, 200), (200, 100), (100, 100), (120, 240), (240, 120)]
+        first, _, first_height, _ = self.pack(sizes, 997)
+        second, _, second_height, _ = self.pack(sizes, 997)
+
+        self.assertEqual(first_height, second_height)
+        self.assertEqual(
+            [(p.x, p.y, p.w, p.h) for p in first],
+            [(p.x, p.y, p.w, p.h) for p in second],
+        )
+
+    def test_rejects_invalid_width_empty_images_and_oversized_title(self):
+        with self.assertRaisesRegex(ValueError, 'positive integer'):
+            BRIC_method([self.make_picture((10, 10))], 0)
+        with self.assertRaisesRegex(ValueError, 'at least one'):
+            BRIC_method([], 10)
+        with self.assertRaisesRegex(ValueError, 'exceeds the collage width'):
+            BRIC_method(
+                [self.make_picture((10, 10))],
+                10,
+                title_pic=self.make_picture((11, 2)),
+            )
+
+    def test_rejects_nonpositive_source_dimensions(self):
+        picture = self.make_picture((10, 10))
+        picture.orig_w = 0
+
+        with self.assertRaisesRegex(ValueError, 'source image dimensions'):
+            BRIC_method([picture], 100)
+
+    def test_invalid_area_tolerance_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'range \\[0, 1\\)'):
+            BRIC_method(
+                [self.make_picture((10, 10))],
+                100,
+                area_tol=1.0,
+            )
+
+    def test_frame_label_font_size_is_at_least_one_pixel(self):
+        self.assertEqual(jkcollage.frame_label_font_size(1), 1)
+
+
+class TestBLMethod(unittest.TestCase):
+    def test_existing_bottom_left_method_keeps_images_in_bounds(self):
+        class Picture:
+            def __init__(self, width, height):
+                self.w = width
+                self.h = height
+                self.x = 0
+                self.y = 0
+
+        pictures = [Picture(6, 6), Picture(4, 4), Picture(4, 6)]
+        pictures, height = BL_method(pictures, 10)
+
+        self.assertTrue(all(p.x >= 0 and p.x + p.w <= 10 for p in pictures))
+        self.assertTrue(all(p.y >= 0 and p.y + p.h <= height for p in pictures))
 
 
 if __name__ == '__main__':
