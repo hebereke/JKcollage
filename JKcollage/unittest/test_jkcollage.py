@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 from JKcollage.packing.bric import _bric_alignment, _bric_max_scale_error
+from JKcollage.packing import pulp_solver
 
 source_file = Path(__file__).resolve().parents[1] / 'JKcollage.py'
 spec = importlib.util.spec_from_file_location('jkcollage_module', source_file)
@@ -152,7 +153,7 @@ class TestPuLPMethod(unittest.TestCase):
                 self.y = 0
 
         with mock.patch.object(
-            jkcollage, 'COIN_CMD', wraps=jkcollage.COIN_CMD
+            pulp_solver, 'COIN_CMD', wraps=pulp_solver.COIN_CMD
         ) as solver_factory:
             pictures, height = PuLP_method([Picture(), Picture()], 10)
 
@@ -178,7 +179,7 @@ class TestPuLPMethod(unittest.TestCase):
             y = 0
 
         with mock.patch.object(
-            jkcollage, 'COIN_CMD', wraps=jkcollage.COIN_CMD
+            pulp_solver, 'COIN_CMD', wraps=pulp_solver.COIN_CMD
         ) as solver_factory:
             PuLP_method([Picture()], 10, time_limit=2.5)
 

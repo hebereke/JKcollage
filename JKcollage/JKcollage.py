@@ -6,17 +6,17 @@ import PIL.ImageDraw
 import PIL.ImageFont
 import glob
 import random
-import tempfile
 from fractions import Fraction
-from pulp import *
-from pulp import LpSolveStatus
 
 if __package__:
     from .models import JK, calculate_preferred_sizes, norm
     from .packing.bl import BL_method, bl_candidates, is_feas
     from .packing.bric import BRIC_method
+    from .packing._solver_utils import _optimality_gap_percent
+    from .packing.cp_sat import CP_SAT_method
     from .packing.grid import Grid_method
     from .packing.maxrects import MaxRects_method
+    from .packing.pulp_solver import PuLP_method
     from .packing.shelf import shelf_pack
 else:
     import importlib
@@ -29,274 +29,30 @@ else:
         sys.path.insert(0, package_root)
     try:
         _models = importlib.import_module('JKcollage.models')
+        _solver_utils = importlib.import_module('JKcollage.packing._solver_utils')
         _bric = importlib.import_module('JKcollage.packing.bric')
+        _cp_sat = importlib.import_module('JKcollage.packing.cp_sat')
         _grid = importlib.import_module('JKcollage.packing.grid')
         _shelf = importlib.import_module('JKcollage.packing.shelf')
         _bl = importlib.import_module('JKcollage.packing.bl')
         _maxrects = importlib.import_module('JKcollage.packing.maxrects')
+        _pulp = importlib.import_module('JKcollage.packing.pulp_solver')
     finally:
         if inserted_package_root:
             sys.path.remove(package_root)
     JK = _models.JK
     calculate_preferred_sizes = _models.calculate_preferred_sizes
     norm = _models.norm
+    _optimality_gap_percent = _solver_utils._optimality_gap_percent
     BRIC_method = _bric.BRIC_method
+    CP_SAT_method = _cp_sat.CP_SAT_method
     Grid_method = _grid.Grid_method
     shelf_pack = _shelf.shelf_pack
     BL_method = _bl.BL_method
     bl_candidates = _bl.bl_candidates
     is_feas = _bl.is_feas
     MaxRects_method = _maxrects.MaxRects_method
-
-def _optimality_gap_percent(objective, objective_bound):
-    if objective is None or objective_bound is None:
-        return None
-    objective = float(objective)
-    objective_bound = float(objective_bound)
-    if not math.isfinite(objective) or not math.isfinite(objective_bound):
-        return None
-    difference = abs(objective - objective_bound)
-    if abs(objective) < 1e-12:
-        return 0.0 if difference < 1e-9 else None
-    return difference / abs(objective) * 100.0
-
-
-def PuLP_method(pics, W, time_limit=0.0, return_info=False):
-    if not math.isfinite(time_limit) or time_limit < 0:
-        raise ValueError('time limit must be a finite, non-negative number of seconds')
-    N = len(pics)
-    print('Building PuLP model for {} pictures...'.format(N), flush=True)
-    w = [p.w for p in pics]
-    h = [p.h for p in pics]
-    initial_x, initial_y, height_upper_bound = shelf_pack(w, h, W)
-
-    m = LpProblem(sense = LpMinimize)
-    x = [
-        m.add_variable('x{:03d}'.format(i), lowBound = 0)
-        for i in range(N)
-    ]
-    y = [
-        m.add_variable('y{:03d}'.format(i), lowBound = 0)
-        for i in range(N)
-    ]
-    u = [
-        [
-            m.add_variable('u{:03d}{:03d}'.format(i, j), cat = LpBinary)
-            for j in range(N)
-        ]
-        for i in range(N)
-    ]
-    v = [
-        [
-            m.add_variable('v{:03d}{:03d}'.format(i, j), cat = LpBinary)
-            for j in range(N)
-        ]
-        for i in range(N)
-    ]
-    print('PuLP variables created; adding packing constraints...', flush=True)
-    H = m.add_variable('H', cat = 'Integer', upBound = height_upper_bound)
-    H.setInitialValue(height_upper_bound)
-    m += H
-    progress_interval = max(1, N // 10)
-    for i in range(N):
-        x[i].setInitialValue(initial_x[i])
-        y[i].setInitialValue(initial_y[i])
-        for j in range(N):
-            u[i][j].setInitialValue(0)
-            v[i][j].setInitialValue(0)
-            if i < j:
-                if initial_x[i] + w[i] <= initial_x[j]:
-                    u[i][j].setInitialValue(1)
-                elif initial_x[j] + w[j] <= initial_x[i]:
-                    u[j][i].setInitialValue(1)
-                elif initial_y[i] + h[i] <= initial_y[j]:
-                    v[i][j].setInitialValue(1)
-                else:
-                    v[j][i].setInitialValue(1)
-    for i in range(N):
-        for j in range(N):
-            m += x[i] + w[i] <= x[j] + W * (1-u[i][j])
-            m += y[i] + h[i] <= y[j] + height_upper_bound * (1-v[i][j])
-            if i < j:
-                m += u[i][j] + u[j][i] + v[i][j] + v[j][i] >= 1
-        if (i + 1) % progress_interval == 0 or i + 1 == N:
-            print('Added constraints for {}/{} pictures'.format(i + 1, N), flush=True)
-    for i in range(N):
-        m += x[i] <= W-w[i]
-        m += y[i] <= H-h[i]
-    print('Starting PuLP solver...', flush=True)
-    with tempfile.TemporaryDirectory(prefix='JKcollage-pulp-') as solver_dir:
-        m.name = os.path.join(solver_dir, 'model')
-        solver_time_limit = time_limit if time_limit > 0 else None
-        solve_stats = m.solve(
-            solver=COIN_CMD(
-                warmStart=True,
-                keepFiles=True,
-                timeLimit=solver_time_limit,
-            )
-        )
-    if not solve_stats.has_solution:
-        raise RuntimeError(
-            'PuLP did not find a feasible packing (solver status: {}).'.format(
-                solve_stats.status_str
-            )
-        )
-    optimality_proven = solve_stats.status == LpSolveStatus.Optimal
-    if (
-        not optimality_proven
-        and solve_stats.objective is not None
-        and solve_stats.best_bound is not None
-    ):
-        optimality_proven = abs(solve_stats.objective - solve_stats.best_bound) < 1e-7
-    if not optimality_proven:
-        print(
-            'Warning: PuLP stopped with status {}; using its best feasible solution.'.format(
-                solve_stats.status_str
-            )
-        )
-    for i in range(N):
-        pics[i].x = int(round(value(x[i])))
-        pics[i].y = int(round(value(y[i])))
-    packed_height = int(round(value(H)))
-    if not return_info:
-        return pics, packed_height
-
-    status_text = str(solve_stats.status_str or '')
-    time_limit_reached = 'time' in status_text.lower()
-    solver_info = {
-        'solver_status': 'Optimal' if optimality_proven else 'Feasible',
-        'time_limit_reached': time_limit_reached,
-        'objective': solve_stats.objective,
-        'objective_bound': solve_stats.best_bound,
-        'optimality_gap_percent': _optimality_gap_percent(
-            solve_stats.objective,
-            solve_stats.best_bound,
-        ),
-        'fallback_method': None,
-        'status_detail': status_text,
-    }
-    return pics, packed_height, solver_info
-
-
-def CP_SAT_method(pics, W, time_limit=0.0, return_info=False):
-    if not math.isfinite(time_limit) or time_limit < 0:
-        raise ValueError('time limit must be a finite, non-negative number of seconds')
-    from ortools.sat.python import cp_model
-
-    if not pics:
-        return pics, 0
-    pics, initial_height = MaxRects_method(pics, W)
-    widths = [picture.w for picture in pics]
-    heights = [picture.h for picture in pics]
-    initial_x = [picture.x for picture in pics]
-    initial_y = [picture.y for picture in pics]
-    model = cp_model.CpModel()
-    height = model.NewIntVar(0, initial_height, 'height')
-    x_vars = []
-    y_vars = []
-    x_ends = []
-    y_ends = []
-    x_intervals = []
-    y_intervals = []
-
-    for i, (image_width, image_height) in enumerate(zip(widths, heights)):
-        x = model.NewIntVar(0, W - image_width, 'x{}'.format(i))
-        y = model.NewIntVar(0, initial_height - image_height, 'y{}'.format(i))
-        x_end = model.NewIntVar(image_width, W, 'x_end{}'.format(i))
-        y_end = model.NewIntVar(image_height, initial_height, 'y_end{}'.format(i))
-        model.Add(x_end == x + image_width)
-        model.Add(y_end == y + image_height)
-        model.Add(y_end <= height)
-        x_vars.append(x)
-        y_vars.append(y)
-        x_ends.append(x_end)
-        y_ends.append(y_end)
-        x_intervals.append(
-            model.NewIntervalVar(x, image_width, x_end, 'x_interval{}'.format(i))
-        )
-        y_intervals.append(
-            model.NewIntervalVar(y, image_height, y_end, 'y_interval{}'.format(i))
-        )
-        model.AddHint(x, initial_x[i])
-        model.AddHint(y, initial_y[i])
-        model.AddHint(x_end, initial_x[i] + image_width)
-        model.AddHint(y_end, initial_y[i] + image_height)
-
-    model.AddNoOverlap2D(x_intervals, y_intervals)
-    model.Minimize(height)
-    model.AddHint(height, initial_height)
-
-    solver = cp_model.CpSolver()
-    if time_limit > 0:
-        solver.parameters.max_time_in_seconds = time_limit
-    status = solver.Solve(model)
-    status_detail = solver.StatusName(status)
-    time_limit_reached = (
-        time_limit > 0 and solver.WallTime() >= time_limit
-    )
-    if status == cp_model.OPTIMAL:
-        solver_status = 'Optimal'
-    elif status == cp_model.FEASIBLE:
-        solver_status = 'Feasible'
-    elif status == cp_model.INFEASIBLE:
-        solver_status = 'Infeasible'
-    else:
-        solver_status = 'Unknown'
-
-    def make_solver_info(fallback_method=None):
-        has_incumbent = status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
-        objective = solver.ObjectiveValue() if has_incumbent else None
-        objective_bound = (
-            solver.BestObjectiveBound()
-            if has_incumbent
-            else None
-        )
-        return {
-            'solver_status': solver_status,
-            'time_limit_reached': time_limit_reached,
-            'objective': objective,
-            'objective_bound': objective_bound,
-            'optimality_gap_percent': _optimality_gap_percent(
-                objective,
-                objective_bound,
-            ),
-            'fallback_method': fallback_method,
-            'status_detail': status_detail,
-        }
-
-    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        if time_limit > 0:
-            warning = (
-                'Warning: CP-SAT ended with status {}; '
-                'using the MaxRects layout.'
-            ).format(status_detail)
-            if time_limit_reached:
-                warning = warning.replace(
-                    '; using',
-                    ' after reaching the time limit; using',
-                )
-            print(warning)
-            if return_info:
-                return pics, initial_height, make_solver_info('MaxRects')
-            return pics, initial_height
-        raise RuntimeError(
-            'CP-SAT did not find a feasible packing (status: {}).'.format(
-                status_detail
-            )
-        )
-    if status != cp_model.OPTIMAL:
-        print(
-            'Warning: CP-SAT stopped before proving optimality; '
-            'using its best feasible solution.'
-        )
-    for i, picture in enumerate(pics):
-        picture.x = solver.Value(x_vars[i])
-        picture.y = solver.Value(y_vars[i])
-    packed_height = solver.Value(height)
-    if return_info:
-        return pics, packed_height, make_solver_info()
-    return pics, packed_height
-
+    PuLP_method = _pulp.PuLP_method
 
 CP_SAT_FLEX_SCALE_PRECISION = 1000000000
 CP_SAT_FLEX_OBJECTIVE_WEIGHTS = {

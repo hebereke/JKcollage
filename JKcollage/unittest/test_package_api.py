@@ -98,3 +98,11 @@ class TestPackageAPI(unittest.TestCase):
         self.assertIs(JKcollage.bl_candidates, bl_candidates)
         self.assertIs(JKcollage.is_feas, is_feas)
         self.assertIs(JKcollage.MaxRects_method, MaxRects_method)
+
+    def test_solver_apis_use_extracted_implementations(self):
+        import JKcollage
+        from JKcollage.packing.cp_sat import CP_SAT_method
+        from JKcollage.packing.pulp_solver import PuLP_method
+
+        self.assertIs(JKcollage.CP_SAT_method, CP_SAT_method)
+        self.assertIs(JKcollage.PuLP_method, PuLP_method)

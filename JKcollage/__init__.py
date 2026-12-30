@@ -3,8 +3,6 @@ from .JKcollage import (
     CP_SAT_FLEX_OBJECTIVE_WEIGHTS,
     CP_SAT_FLEX_SCALE_PRECISION,
     CP_SAT_Flex_method,
-    CP_SAT_method,
-    PuLP_method,
     calculate_layout_statistics,
     draw_result,
     find_image_files,
@@ -18,8 +16,10 @@ from .JKcollage import (
 from .models import JK, calculate_preferred_sizes, norm
 from .packing.bl import BL_method, bl_candidates, is_feas
 from .packing.bric import BRIC_method
+from .packing.cp_sat import CP_SAT_method
 from .packing.grid import Grid_method
 from .packing.maxrects import MaxRects_method
+from .packing.pulp_solver import PuLP_method
 from .packing.shelf import shelf_pack
 
 __all__ = [
