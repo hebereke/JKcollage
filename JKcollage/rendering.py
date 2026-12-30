@@ -16,7 +16,11 @@ def draw_result(pics, H, W, output, *,\
     bg, display_result, frame_only, frame_width, font_size, font_name):
     im = PIL.Image.new('RGB', (W, H), bg)
     draw = PIL.ImageDraw.Draw(im)
-    font = PIL.ImageFont.truetype(font_name, font_size)
+    font = (
+        PIL.ImageFont.truetype(font_name, font_size)
+        if frame_only
+        else None
+    )
     for i in range(len(pics)):
         p = pics[i]
         x1 = p.x
@@ -31,7 +35,6 @@ def draw_result(pics, H, W, output, *,\
             else:
                 fc = 'red'
             title = '{}'.format(i)
-            text_box_width = len(title) * font_size
             draw.rectangle((x1, y1, x2, y2), \
                 fill = fc, outline = 'black', width=frame_width)
             draw.text((x1 + font_size/2.0, y1 + font_size/2.0), title, \

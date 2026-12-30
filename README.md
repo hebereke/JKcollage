@@ -352,7 +352,7 @@ startup.
 | `--title` | off | Add a title box. Grid and BRIC center it in a fixed band at the top. Other methods pack it among the images. |
 | `--title_text` | `JKcollage` | Text for the title box. |
 | `--title_size` | `12` | Title font size. The rendered title box must fit within `--width`. |
-| `--title_font` | Windows script font path | Font file used for the title and frame labels. Specify a valid font path on non-Windows systems. |
+| `--title_font` | Windows script font path | Font file required only when rendering a title or frame labels. Specify a valid font path on non-Windows systems when either is enabled. |
 | `--frame_only` | off | Draw labeled image frames instead of pasting the images. |
 | `--frame_width` | `0` | Frame line width in pixels. |
 | `--background_color` | `white` | Background color. |
