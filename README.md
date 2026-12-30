@@ -79,13 +79,25 @@ side-by-side split and `1 / (1/r1 + 1/r2)` for a top-to-bottom split. The root
 fills the requested photo-region width; shared integer split boundaries keep
 the layout gap-free and non-overlapping.
 
-BRIC builds balanced and incremental candidate trees from several
-deterministic image orders, then tries orientation flips, child swaps, and
-local tree rotations. It keeps the candidate with the lowest score:
+BRIC first builds regular rows and columns. Rows group images of similar
+preferred height and balance the sum of preferred widths across rows.
+Columns do the reverse, using the preferred photo area divided by the
+canvas width as the target photo height. BRIC tries rounding the estimated
+row and column counts both down and up, giving up to four grid candidates.
+For mixed orientations, BRIC also groups portrait and square jackets into
+rows and landscape jackets into columns. It tries these two blocks side by
+side and stacked, estimating their sizes from their preferred areas.
+
+BRIC locally improves each valid grid as well as balanced and incremental
+trees built from deterministic image orders. Local search
+tries orientation flips, child swaps, and tree rotations. A score of zero
+allows an early exit because all terms are nonnegative. The lowest score wins:
 
 ```text
 score = 0.40 * E_area
       + 0.30 * E_scale
+      + 0.30 * E_canvas
+      + 0.20 * E_max
       + 0.20 * E_extreme
       + 0.05 * E_unused
       + 0.05 * E_round
@@ -98,6 +110,15 @@ The terms are:
 * `E_scale`: squared deviation of the mean log scale from the preferred scale
   of `1`. The mean-log penalty for under-scaling is multiplied by `1.25`
   before squaring.
+* `E_canvas`: squared log ratio of final canvas height (including the title)
+  to target height. The default target is a square. With `--area_tol t`,
+  the target height is `((width² - title_area) * (1 - t) + title_area) / width`.
+  This is a preference, so BRIC can still choose a wider or taller composition
+  to keep individual images well proportioned and the photo region gap-free.
+* `E_max`: largest squared deviation from the median log scale across
+  jackets. Each scale is the square root of actual area divided by preferred
+  area. A single oversized or undersized jacket incurs the full penalty
+  regardless of image count. This term does not impose a hard size limit.
 * `E_extreme`: mean squared penalty for an image scale outside the range
   `0.5x` to `2x` its preferred size.
 * `E_unused`: fraction of the output canvas not covered by image pixels. With
@@ -111,6 +132,20 @@ classification. Without `--keep_aspect`, their target shapes are portrait
 `1 x 2`, landscape `2 x 1`, and square `2 x 2`. With `--keep_aspect`, each
 source ratio is used instead. All final dimensions are integers; aspect ratios
 can differ by unavoidable pixel rounding.
+
+For a less regular layout, add `--bric_shuffle`. For example:
+
+```shell
+python JKcollage/JKcollage.py --method BRIC --bric_shuffle --seed 1 --keep_aspect --width 1000 "path/to/Images"
+```
+
+After the normal search, BRIC tries 32 rearrangements of the selected tree.
+It shuffles strips and splits them across nearby boundaries so adjacent groups
+can have different seams. It favors shorter aligned edges and keeps each
+jacket's width and height within 8% of the original BRIC layout and the photo
+region height within 3%. Some layouts, especially grids of identical squares,
+may only change image order or stay unchanged. Omit `--seed` for a fresh
+shuffle or reuse it with the same ordered inputs and settings to reproduce one.
 
 BRIC handles `--title` as a fixed-height, full-width band above the photo
 layout. The title is centered in that band and keeps its rendered width and
@@ -279,6 +314,8 @@ startup.
 | `--recursive`, `-r` | off | Search the supplied folders recursively. |
 | `--keep_aspect` | off | Preserve each source image's aspect ratio when resizing. |
 | `--method` | `BL` | Packing method: `BL`, `MaxRects`, `CP-SAT`, `CP-SAT-Flex`, `PuLP`, or `BRIC`. |
+| `--bric_shuffle` | off | Rearrange BRIC rows and columns to stagger image boundaries. |
+| `--seed` | random | Integer seed for `--bric_shuffle`. |
 | `--time_limit` | `0` | Maximum solver time in seconds for `CP-SAT`, `CP-SAT-Flex`, or `PuLP`; `0` means unlimited. Does not affect heuristics. |
 | `--size_tol` | `0.10` | Maximum per-dimension size change for `CP-SAT-Flex`, independent of `--area_tol`. |
 | `--stats` | off | Report validated geometry, area use, relative image scales, layout time, and solver details where available. |
@@ -312,8 +349,8 @@ platform-specific font.
 
 ## Appendix: Synthetic layout benchmarks
 
-These measurements predate the additional sorted shelf layouts in MaxRects.
-Results for MaxRects and the two CP-SAT methods may differ in current runs.
+These measurements predate the additional sorted shelf layouts in MaxRects
+and the regular row and column trees in BRIC. Current results may differ.
 
 These illustrative benchmarks use synthetic Pillow images, a 1000 px output
 width, `--area_tol 0`, and a 10-second solver limit for CP-SAT and

@@ -6,6 +6,7 @@ import PIL.ImageDraw
 import PIL.ImageFont
 import glob
 import random
+import statistics
 import tempfile
 from fractions import Fraction
 from pulp import *
@@ -1599,6 +1600,91 @@ def _bric_build_incremental_tree(order, ratios, rng):
     return root
 
 
+def _bric_join(nodes, horizontal):
+    """Join a nonempty row or column without building a deep chain."""
+    if len(nodes) == 1:
+        return nodes[0]
+    middle = len(nodes) // 2
+    return _bric_merge(
+        _bric_join(nodes[:middle], horizontal),
+        _bric_join(nodes[middle:], horizontal),
+        horizontal,
+    )
+
+
+def _bric_grid_trees(preferred, width):
+    """Group similar heights into rows and similar widths into columns."""
+    area = sum(w * h for w, h, _ in preferred)
+    for horizontal, span in ((True, width), (False, area / width)):
+        axis = 0 if horizontal else 1
+        order = sorted(
+            range(len(preferred)),
+            key=lambda i: (-preferred[i][1 - axis], -preferred[i][axis]),
+        )
+        lengths = [preferred[i][axis] for i in order]
+        total = sum(lengths)
+        estimate = min(len(order), max(1, total / span))
+        for count in range(math.floor(estimate), math.ceil(estimate) + 1):
+            groups = []
+            start = 0
+            remaining = total
+            for left in range(count, 0, -1):
+                # Aim for equal spans, reserving one image per later group.
+                target = remaining / left
+                end = start + 1
+                length = lengths[start]
+                limit = len(order) - (left - 1)
+                while end < limit:
+                    next_length = length + lengths[end]
+                    if left > 1 and abs(next_length - target) > abs(length - target):
+                        break
+                    length = next_length
+                    end += 1
+                leaves = [_bric_leaf(i, preferred[i][2]) for i in order[start:end]]
+                groups.append(_bric_join(leaves, horizontal))
+                remaining -= length
+                start = end
+            yield _bric_join(groups, not horizontal)
+
+
+def _bric_orientation_trees(preferred, width, height):
+    """Pack portraits in rows and landscapes in columns at a common scale."""
+    portraits = [i for i, (w, h, _) in enumerate(preferred) if w <= h]
+    landscapes = [i for i, (w, h, _) in enumerate(preferred) if w > h]
+    if not portraits or not landscapes:
+        return
+
+    portrait_area = sum(preferred[i][0] * preferred[i][1] for i in portraits)
+    landscape_area = sum(preferred[i][0] * preferred[i][1] for i in landscapes)
+    area = portrait_area + landscape_area
+    scale = math.sqrt(width * height / area)
+
+    def block(indices, horizontal, span):
+        axis = 0 if horizontal else 1
+        length = sum(preferred[i][axis] for i in indices) * scale
+        count = min(len(indices), max(1, round(length / span)))
+        # Put the longest items in the shorter groups.
+        order = sorted(indices, key=lambda i: -preferred[i][axis])
+        groups = []
+        size, remainder = divmod(len(order), count)
+        start = 0
+        for k in range(count):
+            end = start + size + (k >= count - remainder)
+            leaves = [_bric_leaf(i, preferred[i][2]) for i in order[start:end]]
+            groups.append(_bric_join(leaves, horizontal))
+            start = end
+        return _bric_join(groups, not horizontal)
+
+    for side_by_side in (True, False):
+        row_width = width * portrait_area / area if side_by_side else width
+        column_height = height if side_by_side else height * landscape_area / area
+        yield _bric_merge(
+            block(portraits, True, row_width),
+            block(landscapes, False, column_height),
+            side_by_side,
+        )
+
+
 def _bric_layout(root, width):
     height = int(math.floor(width / root.ratio + 0.5))
     if height < 1:
@@ -1667,7 +1753,13 @@ def _bric_layout(root, width):
     return height, rectangles
 
 
-def _bric_score(root, width, preferred, title_area, title_height):
+def _bric_max_scale_error(log_scales):
+    """Penalize the worst relative outlier, independent of the overall scale."""
+    center = statistics.median(log_scales)
+    return max(max(log_scales) - center, center - min(log_scales)) ** 2
+
+
+def _bric_score(root, width, preferred, title_area, title_height, target_height):
     layout = _bric_layout(root, width)
     if layout is None:
         return None
@@ -1721,6 +1813,8 @@ def _bric_score(root, width, preferred, title_area, title_height):
     ) ** 2
 
     canvas_height = title_height + photo_height
+    # At fixed width, reciprocal aspect-ratio deviations cost the same.
+    canvas_error = math.log(canvas_height / target_height) ** 2
     canvas_area = width * canvas_height
     unused_area = max(
         0.0,
@@ -1729,6 +1823,8 @@ def _bric_score(root, width, preferred, title_area, title_height):
     score = (
         0.40 * relative_area_error
         + 0.30 * global_scale_error
+        + 0.30 * canvas_error
+        + 0.20 * _bric_max_scale_error(log_scales)
         + 0.20 * scale_extreme_error
         + 0.05 * unused_area
         + 0.05 * aspect_rounding_error
@@ -1736,9 +1832,9 @@ def _bric_score(root, width, preferred, title_area, title_height):
     return score, photo_height, rectangles
 
 
-def _bric_rank(root, width, preferred, title_area, title_height):
+def _bric_rank(root, width, preferred, title_area, title_height, target_height):
     score_result = _bric_score(
-        root, width, preferred, title_area, title_height
+        root, width, preferred, title_area, title_height, target_height
     )
     if score_result is None:
         return None, None
@@ -1746,9 +1842,9 @@ def _bric_rank(root, width, preferred, title_area, title_height):
     return (score, height, _bric_tree_key(root)), rectangles
 
 
-def _bric_improve(root, width, preferred, title_area, title_height):
+def _bric_improve(root, width, preferred, title_area, title_height, target_height):
     rank, rectangles = _bric_rank(
-        root, width, preferred, title_area, title_height
+        root, width, preferred, title_area, title_height, target_height
     )
     if rank is None:
         return root, None, None
@@ -1764,6 +1860,7 @@ def _bric_improve(root, width, preferred, title_area, title_height):
                 preferred,
                 title_area,
                 title_height,
+                target_height,
             )
             if candidate_rank is not None and candidate_rank < best_rank:
                 best_root = candidate
@@ -1777,6 +1874,103 @@ def _bric_improve(root, width, preferred, title_area, title_height):
     return root, rank, rectangles
 
 
+def _bric_initial_trees(orders, ratios, preferred, width, photo_height):
+    yield from _bric_grid_trees(preferred, width)
+    yield from _bric_orientation_trees(preferred, width, photo_height)
+    for order_index, order in enumerate(orders):
+        yield _bric_build_tree(order, ratios, random.Random(9127 + order_index))
+        if order_index >= 4:
+            yield _bric_build_incremental_tree(
+                order, ratios, random.Random(19211 + order_index)
+            )
+
+
+def _bric_strips(node, horizontal):
+    """Flatten parallel cuts so adjacent strips can be shuffled together."""
+    if node.index is not None or node.horizontal != horizontal:
+        yield node
+    else:
+        yield from _bric_strips(node.left, horizontal)
+        yield from _bric_strips(node.right, horizontal)
+
+
+def _bric_cross_cut(strips, horizontal, rng):
+    # Split each strip at a nearby boundary, so the two halves can be
+    # shuffled independently without significantly changing image scales.
+    fraction = rng.uniform(0.3, 0.7)
+    first, second, splits = [], [], []
+    for strip in strips:
+        cells = list(_bric_strips(strip, not horizontal))
+        rng.shuffle(cells)
+        cut = max(1, min(len(cells) - 1, round(len(cells) * fraction)))
+        part = _bric_join(cells[:cut], not horizontal)
+        splits.append(strip.ratio / part.ratio if horizontal else part.ratio / strip.ratio)
+        first.append(part)
+        second.append(_bric_join(cells[cut:], not horizontal))
+    if max(splits) - min(splits) > 0.05:
+        return None
+    return _bric_join(first, horizontal), _bric_join(second, horizontal)
+
+
+def _bric_rearrange(root, rng):
+    if root.index is not None:
+        return root
+
+    horizontal = root.horizontal
+    strips = list(_bric_strips(root, horizontal))
+    rng.shuffle(strips)
+    parts = None
+    if all(strip.index is None for strip in strips):
+        parts = _bric_cross_cut(strips, horizontal, rng)
+    if parts is not None:
+        left, right = parts
+        horizontal = not horizontal
+    else:
+        cut = rng.randrange(1, len(strips))
+        left = _bric_join(strips[:cut], horizontal)
+        right = _bric_join(strips[cut:], horizontal)
+    return _bric_merge(
+        _bric_rearrange(left, rng), _bric_rearrange(right, rng), horizontal
+    )
+
+
+def _bric_alignment(rectangles, width, height):
+    """Penalize internal edges that line up over much of the photo region."""
+    vertical, horizontal = {}, {}
+    for x, y, w, h in rectangles.values():
+        if x:
+            vertical[x] = vertical.get(x, 0) + h
+        if y:
+            horizontal[y] = horizontal.get(y, 0) + w
+    return (
+        sum((length / height) ** 2 for length in vertical.values())
+        + sum((length / width) ** 2 for length in horizontal.values())
+    )
+
+
+def _bric_shuffle_layout(root, width, height, rectangles, seed):
+    rng = random.Random(seed)
+    best = height, rectangles
+    best_alignment = _bric_alignment(rectangles, width, height)
+    for _ in range(32):
+        layout = _bric_layout(_bric_rearrange(root, rng), width)
+        if layout is None:
+            continue
+        new_height, candidate = layout
+        if abs(new_height - height) > height * 0.03:
+            continue
+        if any(
+            abs(candidate[i][axis] - rect[axis]) > rect[axis] * 0.08
+            for i, rect in rectangles.items() for axis in (2, 3)
+        ):
+            continue
+        alignment = _bric_alignment(candidate, width, new_height)
+        if alignment <= best_alignment:
+            best_alignment = alignment
+            best = layout
+    return best
+
+
 def BRIC_method(
     pics,
     W,
@@ -1784,6 +1978,9 @@ def BRIC_method(
     keep_aspect=False,
     title_pic=None,
     resample=True,
+    *,
+    shuffle=False,
+    seed=None,
 ):
     if type(W) is not int or W <= 0:
         raise ValueError('BRIC requires a positive integer collage width')
@@ -1867,44 +2064,36 @@ def BRIC_method(
             key=lambda index: (-ratios[index], index),
         ),
     ]
-    for seed in range(4):
+    for offset in range(4):
         order = list(range(len(pics)))
-        random.Random(73129 + seed).shuffle(order)
+        random.Random(73129 + offset).shuffle(order)
         orders.append(order)
 
+    # Use the nominal area before pixel rounding, including the fixed title.
+    target_height = ((W ** 2 - title_area) * (1 - area_tol) + title_area) / W
     best_rank = None
     best_rectangles = None
-    for order_index, order in enumerate(orders):
-        roots = [
-            _bric_build_tree(
-                order,
-                ratios,
-                random.Random(9127 + order_index),
-            )
-        ]
-        if order_index >= 4:
-            roots.append(
-                _bric_build_incremental_tree(
-                    order,
-                    ratios,
-                    random.Random(19211 + order_index),
-                )
-            )
-        for root in roots:
-            root, rank, rectangles = _bric_improve(
-                root,
-                W,
-                preferred,
-                title_area,
-                title_height,
-            )
-            if rank is not None and (best_rank is None or rank < best_rank):
-                best_rank = rank
-                best_rectangles = rectangles
+    photo_height = max(1, target_height - title_height)
+    for root in _bric_initial_trees(orders, ratios, preferred, W, photo_height):
+        improved_root, rank, rectangles = _bric_improve(
+            root, W, preferred, title_area, title_height, target_height
+        )
+        if rank is not None and (best_rank is None or rank < best_rank):
+            best_root = improved_root
+            best_rank = rank
+            best_rectangles = rectangles
+            if rank[0] == 0:
+                break  # All score terms are nonnegative.
 
     if best_rectangles is None:
         raise ValueError(
             'BRIC could not produce a positive-pixel layout at this width'
+        )
+
+    photo_height = best_rank[1]
+    if shuffle:
+        photo_height, best_rectangles = _bric_shuffle_layout(
+            best_root, W, photo_height, best_rectangles, seed
         )
 
     for index, picture in enumerate(pics):
@@ -1927,7 +2116,7 @@ def BRIC_method(
         title_pic.h = title_pic.orig_h
         title_pic.p = title_pic.orig_p
         output_pics.append(title_pic)
-    return output_pics, best_rank[1] + title_height
+    return output_pics, photo_height + title_height
 
 
 def _resize_layout_images(pics):
@@ -2264,6 +2453,10 @@ if __name__=='__main__':
             'PuLP', 'BL', 'MaxRects', 'CP-SAT', 'CP-SAT-Flex', 'BRIC'
         ),
         default = 'BL')
+    parser.add_argument('--bric_shuffle', action='store_true',
+        help='shuffle BRIC strips and stagger row and column boundaries')
+    parser.add_argument('--seed', type=int,
+        help='reproduce a shuffled BRIC layout with the same ordered inputs')
     parser.add_argument('--time_limit',\
         help = 'maximum solver time in seconds; 0 means no limit',
         type = float, default = 0.0, metavar = 'SECONDS')
@@ -2291,6 +2484,10 @@ if __name__=='__main__':
     parser.add_argument('folders',\
         help = 'number of images to be used', nargs = '+')
     args = parser.parse_args()
+    if args.bric_shuffle and args.method != 'BRIC':
+        parser.error('--bric_shuffle requires --method BRIC')
+    if args.seed is not None and not args.bric_shuffle:
+        parser.error('--seed requires --bric_shuffle')
     if not 0.0 <= args.area_tol < 1.0:
         parser.error('--area_tol must be in the range [0, 1)')
     if not math.isfinite(args.time_limit) or args.time_limit < 0:
@@ -2359,6 +2556,8 @@ if __name__=='__main__':
                 keep_aspect=args.keep_aspect,
                 title_pic=title_pic,
                 resample=not args.stats,
+                shuffle=args.bric_shuffle,
+                seed=args.seed,
             )
             if args.stats:
                 elapsed_seconds = time.perf_counter() - started_at

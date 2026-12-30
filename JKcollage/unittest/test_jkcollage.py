@@ -1,11 +1,13 @@
 import contextlib
 import io
 import importlib.util
+import math
 import os
 from fractions import Fraction
 from pathlib import Path
 import random
 import runpy
+import statistics
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -690,6 +692,86 @@ class TestBricMethod(unittest.TestCase):
 
         self.assert_valid_layout(pictures, result, 997, height)
 
+    def test_square_grid_reaches_preferred_sizes(self):
+        pictures, result, height, _ = self.pack([(100, 100)] * 25, 1000)
+
+        self.assert_valid_layout(pictures, result, 1000, height)
+        self.assertEqual(height, 1000)
+        self.assertEqual({(p.w, p.h) for p in pictures}, {(200, 200)})
+
+    def test_incomplete_grids_balance_scale_and_canvas_height(self):
+        for count, max_variation in [(10, 14), (50, 5)]:
+            with self.subTest(count=count):
+                pictures, result, height, unit = self.pack([(100, 100)] * count, 1000)
+                self.assert_valid_layout(pictures, result, 1000, height)
+                stats = jkcollage.calculate_layout_statistics(
+                    pictures, result, [(2 * unit, 2 * unit)] * count,
+                    1000, height, 'BRIC', 0,
+                )
+                self.assertLess(stats['scale_variation_percent'], max_variation)
+                self.assertLess(abs(height - 1000), 100)
+
+    def test_mixed_grids_avoid_extreme_canvas_aspect_ratios(self):
+        # Previously these produced heights of 480, 457 and 1400 at width 800.
+        for portraits, landscapes, squares in [(4, 5, 1), (2, 6, 3), (4, 2, 4)]:
+            with self.subTest(portraits=portraits, landscapes=landscapes):
+                sizes = (
+                    [(100, 200)] * portraits + [(200, 100)] * landscapes
+                    + [(100, 100)] * squares
+                )
+                pictures, result, height, _ = self.pack(sizes, 800)
+                self.assert_valid_layout(pictures, result, 800, height)
+                self.assertLess(max(height / 800, 800 / height), 1.2)
+
+    def test_canvas_target_respects_area_tolerance(self):
+        pictures, result, height, _ = self.pack([(100, 100)] * 8, 800, area_tol=0.5)
+        self.assert_valid_layout(pictures, result, 800, height)
+        self.assertEqual(height, 400)
+
+    def test_max_scale_error_is_relative_and_not_diluted_by_more_images(self):
+        error = jkcollage._bric_max_scale_error
+        self.assertEqual(error([math.log(1.5)] * 4), 0)
+        for count in (3, 36):
+            for factor in (1.5, 1 / 1.5):
+                scales = [math.log(1.2)] * (count - 1) + [math.log(1.2 * factor)]
+                self.assertAlmostEqual(error(scales), math.log(1.5) ** 2)
+
+    def test_mixed_ratios_limit_outliers_without_flattening_canvas(self):
+        sizes = [(80, 113)] * 24 + [(87, 113)] * 5 + [(113, 80)] * 7
+        title_pic = self.make_picture((760, 30))
+        pictures, result, height, _ = self.pack(
+            sizes, 800, keep_aspect=True, title_pic=title_pic
+        )
+        self.assert_valid_layout(pictures, result, 800, height, title_pic)
+        self.assertLess(abs(height - 800), 80)
+        areas = [p.w * p.h for p in pictures]
+        self.assertLess(max(areas) / statistics.median(areas), 1.4)
+
+    def test_portrait_heavy_collection_with_title_keeps_canvas_balanced(self):
+        # With original ratios, a nearly uniform grid used to be only 462px tall.
+        sizes = [(80, 113)] * 29 + [(113, 80)] * 7
+        title_pic = self.make_picture((760, 30))
+        pictures, result, height, _ = self.pack(
+            sizes, 800, keep_aspect=True, title_pic=title_pic
+        )
+
+        self.assert_valid_layout(pictures, result, 800, height, title_pic)
+        self.assertLess(max(height / 800, 800 / height), 1.2)
+        for picture, (w, h) in zip(pictures, sizes):
+            self.assertAlmostEqual((picture.w / picture.h) / (w / h), 1, delta=0.02)
+
+    def test_mixed_columns_can_use_every_preferred_size(self):
+        sizes = [(100, 200)] * 6 + [(200, 100)] * 4 + [(100, 100)] * 4
+        pictures, result, height, unit = self.pack(sizes, 996)
+
+        self.assert_valid_layout(pictures, result, 996, height)
+        self.assertEqual(height, 996)
+        self.assertEqual(
+            [(p.w, p.h) for p in pictures],
+            [(unit, 2 * unit)] * 6 + [(2 * unit, unit)] * 4
+            + [(2 * unit, 2 * unit)] * 4,
+        )
+
     def test_odd_number_of_mixed_images_is_fully_packed(self):
         sizes = [(100, 200), (200, 100), (100, 100), (120, 240), (240, 120)]
         pictures, result, height, _ = self.pack(sizes, 997)
@@ -770,6 +852,36 @@ class TestBricMethod(unittest.TestCase):
         self.assertIs(pictures[0].orig_p, original)
         self.assertEqual(original.size, (100, 100))
         self.assertIs(result[0], pictures[0])
+
+    def test_shuffle_staggers_edges_and_limits_size_changes(self):
+        sizes = [(80, 113)] * 24 + [(87, 113)] * 5 + [(113, 80)] * 7
+
+        def layout(seed=None):
+            pictures = [self.make_picture(size) for size in sizes]
+            title_pic = self.make_picture((760, 30))
+            result, height = BRIC_method(
+                pictures, 800, keep_aspect=True, title_pic=title_pic,
+                shuffle=seed is not None, seed=seed,
+            )
+            self.assert_valid_layout(pictures, result, 800, height, title_pic)
+            self.assertEqual((title_pic.x, title_pic.y), (20, 0))
+            return height - title_pic.h, {
+                i: (p.x, p.y - title_pic.h, p.w, p.h)
+                for i, p in enumerate(pictures)
+            }
+
+        old_height, original = layout()
+        height, shuffled = layout(1)
+        self.assertEqual((height, shuffled), layout(1))
+        self.assertNotEqual(shuffled, layout(2)[1])
+        self.assertLess(
+            jkcollage._bric_alignment(shuffled, 800, height),
+            jkcollage._bric_alignment(original, 800, old_height),
+        )
+        self.assertLessEqual(abs(height - old_height), old_height * 0.03)
+        for i, rect in original.items():
+            for axis in (2, 3):
+                self.assertLessEqual(abs(shuffled[i][axis] - rect[axis]), rect[axis] * 0.08)
 
     def test_identical_ordered_inputs_have_deterministic_layouts(self):
         sizes = [(100, 200), (200, 100), (100, 100), (120, 240), (240, 120)]
