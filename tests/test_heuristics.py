@@ -68,9 +68,72 @@ class TestGridMethod(unittest.TestCase):
         self.assertEqual((title.x, title.y, title.w, title.h), (9, 0, 13, 7))
         self.assertTrue(all(p.y >= 7 for p in pictures))
 
-    def test_arbitrary_sizes_are_centered_in_common_cells(self):
-        pictures = self.pack([(8, 4), (4, 10), (7, 9)], 18, 20)
-        self.assertEqual([(p.x, p.y) for p in pictures], [(1, 3), (11, 0), (1, 10)])
+    def test_arbitrary_sizes_center_rows_and_keep_input_order(self):
+        # Breaking before the second image saves five pixels over greedy rows.
+        pictures = self.pack([(8, 4), (4, 10), (7, 9)], 18, 14)
+        self.assertEqual([(p.x, p.y) for p in pictures], [(5, 0), (3, 4), (7, 4)])
+
+    def test_equal_height_keeps_common_cells(self):
+        pictures = self.pack([(8, 10), (4, 6), (7, 10)], 18, 20)
+        self.assertEqual([(p.x, p.y) for p in pictures], [(1, 0), (11, 2), (1, 10)])
+
+    def test_balanced_row_margins_and_vertical_centering(self):
+        pics = self.pack([(6, 8), (3, 4), (3, 8), (6, 8), (2, 8)], 12, 16)
+        self.assertEqual([(p.x, p.y) for p in pics],
+                         [(1, 0), (7, 2), (0, 8), (3, 8), (9, 8)])
+
+    def test_avoid_extreme_landscape_canvas(self):
+        self.pack([(60, 20), (40, 20)], 100, 40)
+
+    def test_mixed_sizes_without_title(self):
+        sizes = [(80, 113)] * 24 + [(87, 113)] * 5 + [(113, 80)] * 7
+        self.pack(sizes, 800, 419)
+
+    def test_mixed_aspect_ratios_with_title(self):
+        sizes = [
+            (1608, 2282), (1805, 1280), (1192, 850), (850, 1195),
+            (1800, 1274), (1280, 1813), (1280, 1833), (1280, 1797),
+            (1280, 1797), (1200, 1696), (1280, 1787), (836, 1200),
+            (850, 1099), (1699, 1198), (1280, 1799), (1280, 902),
+            (1206, 850), (1280, 1648), (838, 1097), (1280, 1799),
+            (2316, 3250), (1280, 1651), (1024, 1441), (1195, 850),
+            (1280, 1651), (1280, 1801), (1280, 1803), (1280, 1799),
+            (1096, 1419), (1280, 1806), (1280, 1794), (1280, 1800),
+            (850, 1210), (850, 1113), (1280, 1808), (1280, 1802),
+        ]
+        for width, height in [(800, 680), (1000, 850)]:
+            title = SimpleNamespace(w=760, h=30)
+            preferred, _ = calculate_preferred_sizes(
+                [JK(Image.new('1', size)) for size in sizes], width,
+                keep_aspect=True, reserved_area=760 * 30,
+            )
+            pics = self.pack(preferred, width, height, title)
+            self.assertEqual((title.x, title.y), ((width - 760) // 2, 0))
+            stats = calculate_layout_statistics(
+                pics, pics + [title], preferred, width, height, 'Grid', 0, title,
+            )
+            self.assertEqual(stats['scale_variation_percent'], 0)
+
+    def test_ordered_rows_are_repeatable_and_never_taller(self):
+        rng = random.Random(7711)
+        for count in (1, 3, 9, 37):
+            for mode in ('portrait', 'landscape', 'square', 'mixed'):
+                sizes = []
+                for _ in range(count):
+                    a, b = rng.randint(1, 9), rng.randint(11, 19)
+                    shapes = {
+                        'portrait': (a, b), 'landscape': (b, a), 'square': (a, a),
+                        'mixed': rng.choice([(a, b), (b, a)]),
+                    }
+                    sizes.append(shapes[mode])
+                for width in (max(w for w, h in sizes), 53):
+                    cols = width // max(w for w, h in sizes)
+                    bound = math.ceil(count / cols) * max(h for w, h in sizes)
+                    pics = [SimpleNamespace(w=w, h=h) for w, h in sizes]
+                    _, height = Grid_method(pics, width)
+                    self.assertLessEqual(height, bound)
+                    repeat = self.pack(sizes, width, height)
+                    self.assertEqual(pics, repeat)
 
     def test_invalid_dimensions_are_rejected(self):
         for sizes, width in [([], 10), ([(4, 4)], 0), ([(0, 2)], 10), ([(11, 2)], 10)]:
@@ -78,14 +141,18 @@ class TestGridMethod(unittest.TestCase):
                 Grid_method([SimpleNamespace(w=w, h=h) for w, h in sizes], width)
 
     def test_grid_cli_with_and_without_statistics(self):
+        self.check_cli([(10, 20), (20, 10)] * 2, [], 140)
+        self.check_cli([(10, 16)] * 3 + [(16, 10)], ['--keep_aspect'], 81)
+
+    def check_cli(self, sizes, extra_args, height):
         with tempfile.TemporaryDirectory() as root:
-            for index, size in enumerate([(10, 20), (20, 10)] * 2):
-                Image.new('RGB', size, 'blue').save(
+            for index, size in enumerate(sizes):
+                Image.new('RGB', size, (index * 50, 0, 200)).save(
                     Path(root) / f'{index}.jpg'
                 )
             output = Path(root) / 'grid.png'
             args = [str(source_file), '--method', 'Grid', '--width', '100',
-                    '--output', str(output), root]
+                    '--output', str(output), root] + extra_args
             font = ImageFont.load_default()
             images = []
             for options in ([], ['--stats']):
@@ -95,7 +162,7 @@ class TestGridMethod(unittest.TestCase):
                         contextlib.redirect_stdout(stdout):
                     runpy.run_path(str(source_file), run_name='__main__')
                 with Image.open(output) as image:
-                    self.assertEqual(image.size, (100, 140))
+                    self.assertEqual(image.size, (100, height))
                     images.append(image.tobytes())
                 self.assertEqual('Packing method: Grid' in stdout.getvalue(), bool(options))
             self.assertEqual(images[0], images[1])

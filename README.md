@@ -91,12 +91,18 @@ landscapes. Inside, each 2 × 2 block holds one square or two parallel
 rectangles. On odd-by-odd grids, four rectangles can also form a pinwheel
 around a single empty cell in a 3 × 3 corner.
 
-With `--keep_aspect`, dimensions that do not match the tile shapes use a
-uniform grid with the largest jacket width and height as the cell size.
-Images are centered in their cells in input order. This can leave gaps
-and does not guarantee minimum height for arbitrary sizes. Each image
-must fit the requested width. A title occupies its own fixed band above
-the grid, just as in BRIC. Grid ignores `--time_limit`.
+For other mixed sizes, often produced by `--keep_aspect`, Grid compares
+uniform cells (maximum width and maximum height) with variable-length
+rows in input order. Dynamic programming chooses row breaks that minimize
+the sum of row heights, breaking ties by minimizing the sum of squared
+unused widths. Each row is centered horizontally. Shorter jackets are
+centered vertically within the row, so columns may differ between rows.
+
+Grid keeps uniform cells on a height tie or if the shorter layout would
+make the canvas more elongated and wider than 2:1, including the title.
+Arbitrary sizes have no global minimum-height guarantee. Each image must
+fit the requested width. A title occupies its own fixed band above the
+grid, just as in BRIC. Grid ignores `--time_limit`.
 
 ### BRIC layout and scoring
 

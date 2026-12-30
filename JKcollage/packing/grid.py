@@ -65,6 +65,48 @@ def _grid_pack_tiles(groups, columns, unit, left, top):
     return rows * unit
 
 
+def _ordered_rows(pics, width, top, baseline_height):
+    """Place centered rows only if they beat the common-cell layout."""
+    # For each prefix, minimize height, then squared unused row widths.
+    # Try shorter final rows first to break any remaining ties consistently.
+    costs = [(0, 0)]
+    rows = []
+    for end in range(1, len(pics) + 1):
+        used = height = 0
+        best = None
+        for start in range(end - 1, -1, -1):
+            picture = pics[start]
+            used += picture.w
+            if used > width:
+                break
+            height = max(height, picture.h)
+            previous, penalty = costs[start]
+            cost = previous + height, penalty + (width - used) ** 2
+            if best is None or cost < best:
+                best = cost
+                row = start, (width - used) // 2, height
+        costs.append(best)
+        rows.append(row)
+
+    total = costs[-1][0]
+    if total >= baseline_height:
+        return None
+    # Avoid making the canvas more elongated beyond a 2:1 landscape ratio.
+    if (width > 2 * (top + total)
+            and width ** 2 > (top + total) * (top + baseline_height)):
+        return None
+    end = len(pics)
+    while end:
+        start, x, height = rows[end - 1]
+        y = top + costs[start][0]
+        for picture in pics[start:end]:
+            picture.x = x
+            picture.y = y + (height - picture.h) // 2
+            x += picture.w
+        end = start
+    return total
+
+
 def Grid_method(pics, W, title_pic=None):
     """Place fixed-size jackets on a grid, with an optional centered header."""
     if type(W) is not int or W <= 0:
@@ -94,17 +136,19 @@ def Grid_method(pics, W, title_pic=None):
         groups = [[p for p in pics if (p.w, p.h) == shape] for shape in shapes]
         height = _grid_pack_tiles(groups, columns, unit, (W % unit) // 2, top)
     else:
-        # Identical jackets fit exactly. Arbitrary ratios keep their pixel
-        # dimensions and are centered inside a common bounding cell.
         cell_w = max(w for w, h in sizes)
         cell_h = max(h for w, h in sizes)
         columns = W // cell_w
+        height = ((len(pics) + columns - 1) // columns) * cell_h
+        if len(sizes) > 1 and height > cell_h:
+            compact = _ordered_rows(pics, W, top, height)
+            if compact is not None:
+                return output, top + compact
         left = (W - min(columns, len(pics)) * cell_w) // 2
         for i, picture in enumerate(pics):
             row, col = divmod(i, columns)
             picture.x = left + col * cell_w + (cell_w - picture.w) // 2
             picture.y = top + row * cell_h + (cell_h - picture.h) // 2
-        height = ((len(pics) + columns - 1) // columns) * cell_h
     return output, top + height
 
 
