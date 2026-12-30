@@ -12,100 +12,25 @@ from fractions import Fraction
 from pulp import *
 from pulp import LpSolveStatus
 
-class JK(PIL.Image.Image):
-    def __init__(self, p):
-        self.w = p.width
-        self.h = p.height
-        self.x = 0.0
-        self.y = 0.0
-        self.p = p
-        self.orig_w = self.w
-        self.orig_h = self.h
-        self.orig_p = self.p
-        self.type()
-    def type(self, tol=0.1):
-        if (2*self.w - self.h) < tol*self.h:
-            self.type = 1
-        elif (2*self.h - self.w) < tol*self.w:
-            self.type = 2
-        else:
-            self.type = 3
-    def area(self):
-        return self.w * self.h
-    def resize(self):
-        self.p = self.p.resize((self.w, self.h), PIL.Image.LANCZOS)
-        return True
+if __package__:
+    from .models import JK, calculate_preferred_sizes, norm
+else:
+    import importlib
+    import sys
+    from pathlib import Path
 
-def calculate_preferred_sizes(
-    pics, W, area_tol=0.0, keep_aspect=False, reserved_area=0.0
-):
-    if type(W) is not int or W <= 0:
-        raise ValueError('collage width must be a positive integer')
-    if not math.isfinite(area_tol) or not 0.0 <= area_tol < 1.0:
-        raise ValueError('area tolerance must be in the range [0, 1)')
-    if not pics:
-        raise ValueError('at least one source image is required')
-    expect_area = W ** 2 - reserved_area
-    if expect_area < 0:
-        raise ValueError('reserved area exceeds the target area; increase --width')
-    num = 3 * [0]
-    for p in pics:
-        num[p.type-1] += 1
-    desired_width = math.sqrt(expect_area / (2 * (num[0] + num[1] + 2 * num[2])))
-    unit_width = math.floor(math.sqrt(1-area_tol) * desired_width)
-    preferred_sizes = []
-    for p in pics:
-        if p.type == 1:
-            ratio = unit_width / p.w
-            if keep_aspect:
-                preferred_sizes.append(
-                    (unit_width, math.floor(ratio * p.h))
-                )
-            else:
-                preferred_sizes.append((unit_width, 2 * unit_width))
-        elif p.type == 2:
-            ratio = unit_width / p.h
-            if keep_aspect:
-                preferred_sizes.append(
-                    (math.floor(ratio * p.w), unit_width)
-                )
-            else:
-                preferred_sizes.append((2 * unit_width, unit_width))
-        elif p.type == 3:
-            ratio = 2 * unit_width / max(p.w, p.h)
-            if keep_aspect:
-                preferred_sizes.append(
-                    (
-                        math.floor(ratio * p.w),
-                        math.floor(ratio * p.h),
-                    )
-                )
-            else:
-                preferred_sizes.append((2 * unit_width, 2 * unit_width))
-    if any(w < 1 or h < 1 for w, h in preferred_sizes):
-        raise ValueError(
-            'preferred image sizes round to zero; increase --width or lower --area_tol'
-        )
-    return preferred_sizes, unit_width
-
-
-def norm(
-    pics,
-    W,
-    area_tol=0.0,
-    keep_aspect=False,
-    reserved_area=0.0,
-    resize=True,
-):
-    preferred_sizes, unit_width = calculate_preferred_sizes(
-        pics, W, area_tol, keep_aspect, reserved_area
-    )
-    for p, (width, height) in zip(pics, preferred_sizes):
-        p.w = width
-        p.h = height
-        if resize:
-            p.resize()
-    return unit_width
+    package_root = str(Path(__file__).resolve().parent.parent)
+    inserted_package_root = package_root not in sys.path
+    if inserted_package_root:
+        sys.path.insert(0, package_root)
+    try:
+        _models = importlib.import_module('JKcollage.models')
+    finally:
+        if inserted_package_root:
+            sys.path.remove(package_root)
+    JK = _models.JK
+    calculate_preferred_sizes = _models.calculate_preferred_sizes
+    norm = _models.norm
 
 def shelf_pack(widths, heights, W):
     height_upper_bound = 0
@@ -2537,11 +2462,7 @@ def _layout_error(parser, pictures, error):
     parser.error(str(error))
 
 
-def main():
-    import runpy
-    runpy.run_path(__file__, run_name='__main__')
-
-if __name__=='__main__':
+def build_parser():
     import argparse
     parser = argparse.ArgumentParser(prog = 'JKcollage',
         description='Create CD jacket collage image',
@@ -2594,7 +2515,10 @@ if __name__=='__main__':
         help = 'title font', default = 'C:\\Windows\\Fonts\\scriptbl.ttf')
     parser.add_argument('folders',\
         help = 'number of images to be used', nargs = '+')
-    args = parser.parse_args()
+    return parser
+
+
+def run(args, parser):
     if args.width <= 0:
         parser.error('--width must be a positive integer')
     if args.bric_shuffle and args.method != 'BRIC':
@@ -2807,3 +2731,12 @@ if __name__=='__main__':
         font_name = args.title_font,\
         frame_width = args.frame_width,\
         frame_only = args.frame_only)
+
+
+def main(argv=None):
+    parser = build_parser()
+    return run(parser.parse_args(argv), parser)
+
+
+if __name__ == '__main__':
+    main()

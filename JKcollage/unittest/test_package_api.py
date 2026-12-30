@@ -1,0 +1,76 @@
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+
+
+class TestPackageAPI(unittest.TestCase):
+    def test_backward_compatible_public_exports(self):
+        import JKcollage
+
+        for name in (
+            'JK',
+            'norm',
+            'calculate_preferred_sizes',
+            'BL_method',
+            'Grid_method',
+            'MaxRects_method',
+            'PuLP_method',
+            'CP_SAT_method',
+            'CP_SAT_Flex_method',
+            'BRIC_method',
+            'shelf_pack',
+            'bl_candidates',
+            'is_feas',
+            'validate_layout_geometry',
+            'calculate_layout_statistics',
+            'format_layout_statistics',
+            'draw_result',
+            'frame_label_font_size',
+            'title',
+            'validate_title_width',
+            'find_image_files',
+            'CP_SAT_FLEX_SCALE_PRECISION',
+            'CP_SAT_FLEX_OBJECTIVE_WEIGHTS',
+            'CP_SAT_FLEX_MAX_INTEGER',
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(callable(getattr(JKcollage, name)) or name.startswith('CP_SAT_FLEX_'))
+                self.assertIn(name, JKcollage.__all__)
+
+    def test_package_model_identity_and_import_side_effects(self):
+        code = (
+            'import sys; '
+            'before = list(sys.path); '
+            'import JKcollage; '
+            'import JKcollage.models as models; '
+            'assert JKcollage.JK is models.JK; '
+            'assert "models" not in sys.modules; '
+            'assert sys.path == before'
+        )
+        environment = os.environ.copy()
+        environment['PYTHONPATH'] = str(REPOSITORY_ROOT)
+        result = subprocess.run(
+            [sys.executable, '-c', code],
+            cwd=Path(sys.base_prefix),
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_package_execution_help(self):
+        result = subprocess.run(
+            [sys.executable, '-m', 'JKcollage', '--help'],
+            cwd=REPOSITORY_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Create CD jacket collage image', result.stdout)
