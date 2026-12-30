@@ -35,6 +35,13 @@ title at the top:
 python JKcollage/JKcollage.py --recursive --keep_aspect --method BRIC --title --title_text "Compilation" "path/to/Images"
 ```
 
+Allow CP-SAT-Flex to vary preferred jacket dimensions by up to 10% and report
+the selected layout:
+
+```shell
+python JKcollage/JKcollage.py --method CP-SAT-Flex --size_tol 0.10 --time_limit 10 --stats --width 1000 "path/to/Images"
+```
+
 Only `.jpg` files are searched for. By default, the search is limited to the
 top level of each supplied folder. Use `--recursive` to search subfolders too.
 
@@ -47,14 +54,14 @@ top level of each supplied folder. Use `--recursive` to search subfolders too.
 | `BL` | Fast bottom-left heuristic; this is the default. |
 | `MaxRects` | Fast heuristic that tries several image orderings and keeps its best layout. |
 | `CP-SAT` | OR-Tools constraint solver that minimizes collage height, using a MaxRects layout as a hint. |
+| `CP-SAT-Flex` | OR-Tools solver that jointly chooses bounded image sizes and positions, balancing unused area and relative scale. |
 | `PuLP` | PuLP/CBC mixed-integer solver that minimizes collage height. |
 | `BRIC` | Deterministic recursive composition using a binary partition tree and variable image sizes. |
 
 BL, MaxRects, CP-SAT, and PuLP receive fixed image dimensions calculated by
-`norm()` before packing. BRIC instead treats those normalized dimensions as
-preferred sizes. It calculates final dimensions as part of the tree layout,
-then resizes each original image once. This allows images to have different
-scales while seeking a balanced composition.
+`norm()` before packing. CP-SAT-Flex and BRIC instead treat those normalized
+dimensions as preferred sizes. They calculate final dimensions as part of
+layout generation, then resize each original image once.
 
 ### BRIC layout and scoring
 
@@ -123,6 +130,74 @@ no time limit. CP-SAT returns its best feasible result, or the MaxRects layout
 if it finds no solution before the limit. PuLP returns its best feasible
 solution when available.
 
+### CP-SAT-Flex sizing and objective
+
+`CP-SAT-Flex` generates up to five integer size candidates per jacket:
+`100%`, `100% ± size_tol/2`, and `100% ± size_tol`. With the default
+`--size_tol 0.10`, these are nominally 90%, 95%, 100%, 105%, and 110% of the
+preferred linear dimensions. Candidates are rounded to pixels, deduplicated,
+and filtered so both dimensions remain within the exact permitted range.
+Small images can therefore have fewer distinct candidates. With
+`--keep_aspect`, candidates are also checked against the source ratio within
+pixel-rounding tolerance; otherwise they follow the preferred normalized
+shape. `--size_tol` is independent of `--area_tol`: the latter determines the
+preferred dimensions, while the former bounds changes from those dimensions.
+
+The solver uses one variable-size rectangle per image and `AddNoOverlap2D`.
+Candidate widths, heights, and areas are precomputed, so area and scale terms
+are linear expressions over Boolean selection variables. The title is a
+fixed-size rectangle in the packing model; its dimensions do not vary.
+
+The integer objective uses the following normalized terms:
+
+```text
+minimize 0.70 * E_unused
+       + 0.10 * E_size
+       + 0.20 * E_variation
+
+E_unused    = unused_area / (preferred_image_area + title_area)
+E_size      = mean(abs(relative_scale - 1)) / size_tol
+E_variation = mean(abs(relative_scale - median_scale))
+              / (2 * size_tol)
+```
+
+For `size_tol=0`, only preferred-size candidates are allowed and the scale
+terms are zero. Relative scales are quantized at high precision for the
+integer solver objective. The objective weights are internal constants, not
+CLI options. The unused-area denominator is based on preferred occupied area,
+not the height search bound, so an unnecessarily large bound cannot dilute
+that term.
+
+MaxRects supplies a feasible initial layout and solver hint. The height bound
+is derived from that layout's integer objective score: because every objective
+term is non-negative, any layout that can tie or beat the hint has unused area
+no greater than the hint score divided by the positive unused-area coefficient.
+Adding the maximum possible candidate image area and title area gives a safe
+bound on height. Thus, the bound excludes only solutions that cannot improve
+on the already-valid heuristic. The returned height is the maximum bottom
+coordinate of the selected rectangles.
+
+The heuristic and CP-SAT incumbent are scored with the same integer objective.
+The method returns the solver result only if it is no worse than the heuristic.
+Otherwise it retains the better heuristic; if the solver finds no feasible
+solution, the heuristic is the fallback. With `--stats`, the report identifies
+the selected source separately from the solver status. An `Optimal` solver
+status means the weighted objective was proven optimal; `Feasible` does not.
+Reported solver bounds and gaps refer to the CP-SAT objective, not canvas
+height. No symmetry-breaking constraints are currently applied.
+
+`--time_limit` applies to the CP-SAT search; candidate generation and model
+construction occur before solver time starts. Larger collections may time out
+with a feasible solution or use the MaxRects heuristic. If no permitted
+candidate fits the requested width, CP-SAT-Flex reports an input error rather
+than violating `--size_tol`.
+
+The model has up to five Boolean size choices, two coordinate variables, and
+variable-size interval constraints per image, plus scale-deviation variables.
+Its geometric search can become expensive as image counts grow; use
+`--time_limit` and treat the retained MaxRects result as a valid heuristic,
+not a solver optimum.
+
 ## Layout statistics
 
 Pass `--stats` to print layout statistics after a successful layout calculation.
@@ -171,10 +246,10 @@ occupied area.
 
 Fixed-size methods (`BL`, `MaxRects`, `CP-SAT`, and `PuLP`) normally have zero
 relative scale variation because their final image dimensions equal their
-preferred dimensions. BRIC can change image sizes as part of its variable-size
-layout; compare its scale variation and minimum/maximum scales alongside
-packing efficiency when evaluating size balance. A high packing efficiency
-alone does not guarantee a visually balanced collage.
+preferred dimensions. BRIC and CP-SAT-Flex can change image sizes; compare
+their scale variation and minimum/maximum scales alongside packing efficiency
+when evaluating size balance. A high packing efficiency alone does not
+guarantee a visually balanced collage.
 
 For `CP-SAT` and `PuLP`, the report also includes solver status and, when
 available, an objective bound and optimality gap. If CP-SAT falls back to
@@ -196,8 +271,9 @@ startup.
 | `--output` | `JKcollage.jpg` | Output image path. |
 | `--recursive`, `-r` | off | Search the supplied folders recursively. |
 | `--keep_aspect` | off | Preserve each source image's aspect ratio when resizing. |
-| `--method` | `BL` | Packing method: `BL`, `MaxRects`, `CP-SAT`, `PuLP`, or `BRIC`. |
-| `--time_limit` | `0` | Maximum solver time in seconds for `CP-SAT` or `PuLP`; `0` means unlimited. Does not affect BRIC. |
+| `--method` | `BL` | Packing method: `BL`, `MaxRects`, `CP-SAT`, `CP-SAT-Flex`, `PuLP`, or `BRIC`. |
+| `--time_limit` | `0` | Maximum solver time in seconds for `CP-SAT`, `CP-SAT-Flex`, or `PuLP`; `0` means unlimited. Does not affect heuristics. |
+| `--size_tol` | `0.10` | Maximum per-dimension size change for `CP-SAT-Flex`, independent of `--area_tol`. |
 | `--stats` | off | Report validated geometry, area use, relative image scales, layout time, and solver details where available. |
 | `--title` | off | Add a title box. Existing methods insert it among the images; BRIC places it in a fixed band at the top. |
 | `--title_text` | `JKcollage` | Text for the title box. |
@@ -226,3 +302,55 @@ platform-specific font.
 * C. Brian Atkins, “Blocked Recursive Image Composition,” ACM Multimedia
   2008, https://doi.org/10.1145/1459359.1459496.
 * Reference Python implementation: https://github.com/stefanwayon/collage
+
+## Appendix: Synthetic layout benchmarks
+
+These illustrative benchmarks use synthetic Pillow images, a 1000 px output
+width, `--area_tol 0`, and a 10-second solver limit for CP-SAT and
+CP-SAT-Flex. Flex uses its default `--size_tol 0.10`. Each method received
+the same ordered source-image sizes within each dataset. The square dataset
+contains only square jackets; the mixed dataset contains classified portrait,
+landscape, and square jackets. Timings are elapsed method-call time, including
+layout/model work but excluding image decoding and rendering. Scale values
+are relative to each image's preferred area. `—` indicates that solver status
+does not apply.
+
+### All-square datasets
+
+| Images | Method | Canvas | Efficiency | Waste (px²) | Mean scale [min–max] | Variation | Time (s) | Solver status / selected source |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 10 | MaxRects | 1000×1264 | 79.0% | 265440 | 1.000 [1.000–1.000] | 0.0% | 0.0001 | — / MaxRects |
+| 10 | CP-SAT | 1000×1264 | 79.0% | 265440 | 1.000 [1.000–1.000] | 0.0% | 5.3094 | Optimal / solver |
+| 10 | BRIC | 1000×2500 | 100.0% | 0 | 1.582 [1.582–1.582] | 0.0% | 0.0219 | — / BRIC |
+| 10 | CP-SAT-Flex | 1000×1264 | 79.0% | 265440 | 1.000 [1.000–1.000] | 0.0% | 10.0761 | Feasible / CP-SAT feasible solution |
+| 25 | MaxRects | 1000×1000 | 100.0% | 0 | 1.000 [1.000–1.000] | 0.0% | 0.0004 | — / MaxRects |
+| 25 | CP-SAT | 1000×1000 | 100.0% | 0 | 1.000 [1.000–1.000] | 0.0% | 0.0350 | Optimal / solver |
+| 25 | BRIC | 1000×867 | 100.0% | 0 | 0.893 [0.555–1.615] | 29.6% | 0.1629 | — / BRIC |
+| 25 | CP-SAT-Flex | 1000×1000 | 100.0% | 0 | 1.000 [1.000–1.000] | 0.0% | 0.1907 | Optimal / CP-SAT optimal solution |
+| 50 | MaxRects | 1000×1120 | 87.5% | 140000 | 1.000 [1.000–1.000] | 0.0% | 0.0008 | — / MaxRects |
+| 50 | CP-SAT | 1000×1120 | 87.5% | 140000 | 1.000 [1.000–1.000] | 0.0% | 10.0593 | Feasible / solver |
+| 50 | BRIC | 1000×1139 | 100.0% | 0 | 0.980 [0.443–2.379] | 45.8% | 0.5423 | — / BRIC |
+| 50 | CP-SAT-Flex | 1000×1008 | 94.3% | 57792 | 0.984 [0.900–1.000] | 3.7% | 10.1153 | Feasible / CP-SAT feasible solution |
+
+### Mixed portrait, landscape, and square datasets
+
+| Images | Method | Canvas | Efficiency | Waste (px²) | Mean scale [min–max] | Variation | Time (s) | Solver status / selected source |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 10 | MaxRects | 1000×1372 | 72.8% | 373184 | 1.000 [1.000–1.000] | 0.0% | 0.0003 | — / MaxRects |
+| 10 | CP-SAT | 1000×1176 | 84.9% | 177184 | 1.000 [1.000–1.000] | 0.0% | 0.0256 | Optimal / solver |
+| 10 | BRIC | 1000×645 | 100.0% | 0 | 0.806 [0.658–1.316] | 23.2% | 0.0282 | — / BRIC |
+| 10 | CP-SAT-Flex | 1000×1176 | 87.7% | 145024 | 1.010 [1.000–1.051] | 2.0% | 10.1467 | Feasible / CP-SAT feasible solution |
+| 25 | MaxRects | 1000×1476 | 67.7% | 477486 | 1.000 [1.000–1.000] | 0.0% | 0.0017 | — / MaxRects |
+| 25 | CP-SAT | 1000×1107 | 90.2% | 108486 | 1.000 [1.000–1.000] | 0.0% | 1.0444 | Optimal / solver |
+| 25 | BRIC | 1000×3470 | 100.0% | 0 | 1.821 [1.016–3.049] | 29.3% | 0.2732 | — / BRIC |
+| 25 | CP-SAT-Flex | 1000×1107 | 91.8% | 90342 | 1.006 [1.000–1.049] | 1.6% | 10.1164 | Feasible / CP-SAT feasible solution |
+| 50 | MaxRects | 1000×1131 | 88.3% | 131892 | 1.000 [1.000–1.000] | 0.0% | 0.0034 | — / MaxRects |
+| 50 | CP-SAT | 1000×1131 | 88.3% | 131892 | 1.000 [1.000–1.000] | 0.0% | 10.0863 | Feasible / solver |
+| 50 | BRIC | 1000×2393 | 100.0% | 0 | 1.407 [0.494–4.690] | 55.5% | 0.5231 | — / BRIC |
+| 50 | CP-SAT-Flex | 1000×1114 | 89.7% | 114314 | 1.000 [0.902–1.098] | 2.0% | 10.1311 | Feasible / CP-SAT feasible solution |
+
+These small synthetic results are not evidence of general performance
+improvements. BRIC's gap-free recursive layouts reach 100% occupancy here,
+but some do so with substantial scale variation. CP-SAT-Flex improved
+occupancy for some 50-image cases, while other runs reached the time limit
+without improving on the initial heuristic.
