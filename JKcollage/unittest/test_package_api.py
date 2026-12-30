@@ -50,6 +50,8 @@ class TestPackageAPI(unittest.TestCase):
             'import JKcollage.models as models; '
             'assert JKcollage.JK is models.JK; '
             'assert "models" not in sys.modules; '
+            'assert "cli" not in sys.modules; '
+            'assert "rendering" not in sys.modules; '
             'assert sys.path == before'
         )
         environment = os.environ.copy()
@@ -129,4 +131,26 @@ class TestPackageAPI(unittest.TestCase):
         self.assertIs(
             JKcollage.format_layout_statistics,
             format_layout_statistics,
+        )
+
+    def test_cli_and_rendering_compatibility_exports(self):
+        import importlib
+        import JKcollage
+        from JKcollage import cli, rendering
+
+        legacy_module = importlib.import_module('JKcollage.JKcollage')
+        self.assertIs(JKcollage.main, cli.main)
+        self.assertIs(legacy_module.main, cli.main)
+        self.assertIs(legacy_module.build_parser, cli.build_parser)
+        self.assertIs(legacy_module.run, cli.run)
+        self.assertIs(JKcollage.draw_result, rendering.draw_result)
+        self.assertIs(legacy_module.draw_result, rendering.draw_result)
+        self.assertIs(
+            legacy_module.frame_label_font_size,
+            rendering.frame_label_font_size,
+        )
+        self.assertIs(legacy_module.title, rendering.title)
+        self.assertIs(
+            legacy_module.validate_title_width,
+            rendering.validate_title_width,
         )

@@ -1,11 +1,4 @@
-from .JKcollage import (
-    draw_result,
-    find_image_files,
-    frame_label_font_size,
-    main,
-    title,
-    validate_title_width,
-)
+from .cli import find_image_files, main
 from .geometry import validate_layout_geometry
 from .layout_statistics import (
     calculate_layout_statistics,
@@ -25,6 +18,12 @@ from .packing.grid import Grid_method
 from .packing.maxrects import MaxRects_method
 from .packing.pulp_solver import PuLP_method
 from .packing.shelf import shelf_pack
+from .rendering import (
+    draw_result,
+    frame_label_font_size,
+    title,
+    validate_title_width,
+)
 
 __all__ = [
     "JK",
