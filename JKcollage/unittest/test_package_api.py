@@ -66,6 +66,42 @@ class TestPackageAPI(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_legacy_module_is_loaded_lazily_and_cached(self):
+        code = (
+            'import importlib, sys\n'
+            'before = list(sys.path)\n'
+            'import JKcollage\n'
+            'assert sys.path == before\n'
+            'assert "JKcollage.JKcollage" not in sys.modules\n'
+            'legacy = JKcollage.JKcollage\n'
+            'assert legacy.main is JKcollage.main\n'
+            'assert legacy.JK is JKcollage.JK\n'
+            'assert legacy.BRIC_method is JKcollage.BRIC_method\n'
+            'assert JKcollage.JKcollage is legacy\n'
+            'assert vars(JKcollage)["JKcollage"] is legacy\n'
+            'assert sys.path == before\n'
+            'assert importlib.import_module("JKcollage.JKcollage") is legacy\n'
+            'from JKcollage.JKcollage import main as explicit_main\n'
+            'assert explicit_main is JKcollage.main\n'
+            'try:\n'
+            '    JKcollage.attribute_that_does_not_exist\n'
+            'except AttributeError:\n'
+            '    pass\n'
+            'else:\n'
+            '    raise AssertionError("unknown package attribute was accepted")\n'
+        )
+        environment = os.environ.copy()
+        environment['PYTHONPATH'] = str(REPOSITORY_ROOT)
+        result = subprocess.run(
+            [sys.executable, '-c', code],
+            cwd=Path(sys.base_prefix),
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_package_execution_help(self):
         result = subprocess.run(
             [sys.executable, '-m', 'JKcollage', '--help'],

@@ -1,3 +1,5 @@
+import importlib as _importlib
+
 from .cli import find_image_files, main
 from .geometry import validate_layout_geometry
 from .layout_statistics import (
@@ -52,3 +54,13 @@ __all__ = [
     "find_image_files",
     "main",
 ]
+
+
+def __getattr__(name):
+    if name == "JKcollage":
+        module = _importlib.import_module(".JKcollage", __name__)
+        globals()[name] = module
+        return module
+    raise AttributeError(
+        "module {!r} has no attribute {!r}".format(__name__, name)
+    )
