@@ -52,6 +52,7 @@ top level of each supplied folder. Use `--recursive` to search subfolders too.
 | Method | Description |
 | --- | --- |
 | `BL` | Fast bottom-left heuristic; this is the default. |
+| `Grid` | Minimum-height grid for normalized jackets, with a centered title above the grid. |
 | `MaxRects` | Fast heuristic that tries several image orderings and keeps its best layout. |
 | `CP-SAT` | OR-Tools constraint solver that minimizes collage height, using a MaxRects layout as a hint. |
 | `CP-SAT-Flex` | OR-Tools solver that jointly chooses bounded image sizes and positions, balancing unused area and relative scale. |
@@ -65,10 +66,37 @@ height with narrower images first among equal heights. It minimizes height,
 then occupied width, keeping the earlier layout on a tie. CP-SAT and
 CP-SAT-Flex use the winning layout as their initial hint.
 
-BL, MaxRects, CP-SAT, and PuLP receive fixed image dimensions calculated by
+BL, Grid, MaxRects, CP-SAT, and PuLP receive fixed image dimensions calculated by
 `norm()` before packing. CP-SAT-Flex and BRIC instead treat those normalized
 dimensions as preferred sizes. They calculate final dimensions as part of
 layout generation, then resize each original image once.
+
+### Grid layout
+
+```shell
+python JKcollage/JKcollage.py --method Grid --width 1000 --stats --output Cover.jpg "path/to/Images"
+```
+
+Grid keeps jacket dimensions and orientations fixed. Identical jackets
+fill rows in input order. For example, 25 square jackets at width 1000
+with the default sizing form a 5 × 5 grid of 200 px squares.
+
+For mixed normalized jackets, Grid uses the short side of a rectangular
+jacket as one cell. Portraits occupy 1 × 2 cells, landscapes 2 × 1 and
+squares 2 × 2. Only whole columns fit, so the unused pixels at the sides
+are split between the left and right margins. Grid starts at the area
+lower bound and finds the minimum feasible number of rows without a solver.
+It fills an odd last column with portraits and an odd last row with
+landscapes. Inside, each 2 × 2 block holds one square or two parallel
+rectangles. On odd-by-odd grids, four rectangles can also form a pinwheel
+around a single empty cell in a 3 × 3 corner.
+
+With `--keep_aspect`, dimensions that do not match the tile shapes use a
+uniform grid with the largest jacket width and height as the cell size.
+Images are centered in their cells in input order. This can leave gaps
+and does not guarantee minimum height for arbitrary sizes. Each image
+must fit the requested width. A title occupies its own fixed band above
+the grid, just as in BRIC. Grid ignores `--time_limit`.
 
 ### BRIC layout and scoring
 
@@ -286,7 +314,7 @@ coefficient of variation of these scales, plus their minimum and maximum. The
 title is excluded from the image count and scale measurements, but included in
 occupied area.
 
-Fixed-size methods (`BL`, `MaxRects`, `CP-SAT`, and `PuLP`) normally have zero
+Fixed-size methods (`BL`, `Grid`, `MaxRects`, `CP-SAT`, and `PuLP`) normally have zero
 relative scale variation because their final image dimensions equal their
 preferred dimensions. BRIC and CP-SAT-Flex can change image sizes; compare
 their scale variation and minimum/maximum scales alongside packing efficiency
@@ -313,13 +341,13 @@ startup.
 | `--output` | `JKcollage.jpg` | Output image path. |
 | `--recursive`, `-r` | off | Search the supplied folders recursively. |
 | `--keep_aspect` | off | Preserve each source image's aspect ratio when resizing. |
-| `--method` | `BL` | Packing method: `BL`, `MaxRects`, `CP-SAT`, `CP-SAT-Flex`, `PuLP`, or `BRIC`. |
+| `--method` | `BL` | Packing method: `BL`, `Grid`, `MaxRects`, `CP-SAT`, `CP-SAT-Flex`, `PuLP`, or `BRIC`. |
 | `--bric_shuffle` | off | Rearrange BRIC rows and columns to stagger image boundaries. |
 | `--seed` | random | Integer seed for `--bric_shuffle`. |
 | `--time_limit` | `0` | Maximum solver time in seconds for `CP-SAT`, `CP-SAT-Flex`, or `PuLP`; `0` means unlimited. Does not affect heuristics. |
 | `--size_tol` | `0.10` | Maximum per-dimension size change for `CP-SAT-Flex`, independent of `--area_tol`. |
 | `--stats` | off | Report validated geometry, area use, relative image scales, layout time, and solver details where available. |
-| `--title` | off | Add a title box. Existing methods insert it among the images; BRIC places it in a fixed band at the top. |
+| `--title` | off | Add a title box. Grid and BRIC center it in a fixed band at the top. Other methods pack it among the images. |
 | `--title_text` | `JKcollage` | Text for the title box. |
 | `--title_size` | `12` | Title font size. The rendered title box must fit within `--width`. |
 | `--title_font` | Windows script font path | Font file used for the title and frame labels. Specify a valid font path on non-Windows systems. |

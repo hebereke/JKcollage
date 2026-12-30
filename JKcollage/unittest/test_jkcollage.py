@@ -27,6 +27,7 @@ CP_SAT_method = jkcollage.CP_SAT_method
 CP_SAT_Flex_method = jkcollage.CP_SAT_Flex_method
 BRIC_method = jkcollage.BRIC_method
 BL_method = jkcollage.BL_method
+Grid_method = jkcollage.Grid_method
 calculate_preferred_sizes = jkcollage.calculate_preferred_sizes
 find_image_files = jkcollage.find_image_files
 norm = jkcollage.norm
@@ -145,6 +146,79 @@ class TestPuLPMethod(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, 'image width exceeds'):
             PuLP_method([Picture()], 10)
+
+
+class TestGridMethod(unittest.TestCase):
+    def pack(self, sizes, width, expected_height, title=None):
+        pictures = [SimpleNamespace(w=w, h=h) for w, h in sizes]
+        expected = list(pictures)
+        if title is not None:
+            expected.append(title)
+        result, height = Grid_method(pictures, width, title)
+        self.assertEqual(height, expected_height)
+        self.assertEqual([id(p) for p in result], [id(p) for p in expected])
+        self.assertEqual([(p.w, p.h) for p in pictures], sizes)
+        jkcollage.validate_layout_geometry(result, width, height)
+        return pictures
+
+    def test_identical_squares_use_minimum_rows(self):
+        for count, side, height in [(10, 316, 1264), (25, 200, 1000), (50, 140, 1120)]:
+            with self.subTest(count=count):
+                self.pack([(side, side)] * count, 1000, height)
+
+    def test_mixed_grid_hits_cell_area_bound(self):
+        sizes = [(123, 246)] * 7 + [(246, 123)] * 10 + [(246, 246)] * 8
+        random.Random(1234).shuffle(sizes)
+        self.pack(sizes, 1000, 1107)
+
+    def test_pinwheel_fits_odd_by_odd_corner(self):
+        pictures = self.pack([(2, 1), (1, 2)] * 2, 3, 3)
+        self.assertTrue(all(p.x + p.w <= 1 or p.x >= 2 or
+                            p.y + p.h <= 1 or p.y >= 2 for p in pictures))
+        self.pack([(1, 2)] * 3 + [(2, 1)] * 3 + [(2, 2)] * 3, 5, 5)
+
+    def test_area_bound_can_be_infeasible_due_to_orientation(self):
+        # One vertical and one horizontal domino cannot tile a 2x2 board.
+        self.pack([(1, 2), (2, 1)], 2, 3)
+        self.pack([(1, 2)] * 5 + [(2, 1)], 4, 4)
+
+    def test_title_stays_above_tiles_and_is_centered(self):
+        title = SimpleNamespace(w=13, h=7)
+        pictures = self.pack([(20, 10), (10, 20)] * 2, 31, 37, title)
+        self.assertEqual((title.x, title.y, title.w, title.h), (9, 0, 13, 7))
+        self.assertTrue(all(p.y >= 7 for p in pictures))
+
+    def test_arbitrary_sizes_are_centered_in_common_cells(self):
+        pictures = self.pack([(8, 4), (4, 10), (7, 9)], 18, 20)
+        self.assertEqual([(p.x, p.y) for p in pictures], [(1, 3), (11, 0), (1, 10)])
+
+    def test_invalid_dimensions_are_rejected(self):
+        for sizes, width in [([], 10), ([(4, 4)], 0), ([(0, 2)], 10), ([(11, 2)], 10)]:
+            with self.subTest(sizes=sizes, width=width), self.assertRaises(ValueError):
+                Grid_method([SimpleNamespace(w=w, h=h) for w, h in sizes], width)
+
+    def test_grid_cli_with_and_without_statistics(self):
+        with tempfile.TemporaryDirectory() as root:
+            for index, size in enumerate([(10, 20), (20, 10)] * 2):
+                jkcollage.PIL.Image.new('RGB', size, 'blue').save(
+                    Path(root) / f'{index}.jpg'
+                )
+            output = Path(root) / 'grid.png'
+            args = [str(source_file), '--method', 'Grid', '--width', '100',
+                    '--output', str(output), root]
+            font = jkcollage.PIL.ImageFont.load_default()
+            images = []
+            for options in ([], ['--stats']):
+                stdout = io.StringIO()
+                with mock.patch.object(sys, 'argv', args + options), \
+                        mock.patch.object(jkcollage.PIL.ImageFont, 'truetype', return_value=font), \
+                        contextlib.redirect_stdout(stdout):
+                    runpy.run_path(str(source_file), run_name='__main__')
+                with jkcollage.PIL.Image.open(output) as image:
+                    self.assertEqual(image.size, (100, 140))
+                    images.append(image.tobytes())
+                self.assertEqual('Packing method: Grid' in stdout.getvalue(), bool(options))
+            self.assertEqual(images[0], images[1])
 
 
 class TestMaxRectsMethod(unittest.TestCase):
@@ -982,6 +1056,8 @@ class TestLayoutStatistics(unittest.TestCase):
             norm(pictures, width, resize=not stats_enabled)
             if method == 'BL':
                 layout, height = BL_method(pictures, width)
+            elif method == 'Grid':
+                layout, height = Grid_method(pictures, width)
             elif method == 'MaxRects':
                 layout, height = MaxRects_method(pictures, width)
             elif method == 'CP-SAT':
@@ -1149,7 +1225,7 @@ class TestLayoutStatistics(unittest.TestCase):
                     )
 
     def test_all_supported_methods_produce_reportable_geometry(self):
-        for method in ('BL', 'MaxRects', 'CP-SAT', 'PuLP', 'BRIC'):
+        for method in ('BL', 'Grid', 'MaxRects', 'CP-SAT', 'PuLP', 'BRIC'):
             with self.subTest(method=method):
                 _, stats = self.run_method(method, stats_enabled=True)
                 self.assertEqual(stats['method'], method)
@@ -1164,7 +1240,7 @@ class TestLayoutStatistics(unittest.TestCase):
                     )
 
     def test_stats_mode_preserves_deterministic_layout(self):
-        for method in ('BL', 'MaxRects', 'CP-SAT', 'PuLP', 'BRIC'):
+        for method in ('BL', 'Grid', 'MaxRects', 'CP-SAT', 'PuLP', 'BRIC'):
             with self.subTest(method=method):
                 without_stats, _ = self.run_method(method, False)
                 with_stats, _ = self.run_method(method, True)
