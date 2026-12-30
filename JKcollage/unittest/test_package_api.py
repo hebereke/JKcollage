@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -95,6 +96,109 @@ class TestPackageAPI(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, '-c', code],
             cwd=Path(sys.base_prefix),
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_direct_and_package_cli_execution_modes(self):
+        script = REPOSITORY_ROOT / 'JKcollage' / 'JKcollage.py'
+        application_dir = script.parent
+
+        def run_help(args, cwd, pythonpath=None):
+            environment = os.environ.copy()
+            if pythonpath is None:
+                environment.pop('PYTHONPATH', None)
+            else:
+                environment['PYTHONPATH'] = os.pathsep.join(pythonpath)
+            result = subprocess.run(
+                [sys.executable] + args,
+                cwd=cwd,
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('Create CD jacket collage image', result.stdout)
+            self.assertNotIn('ModuleNotFoundError', result.stderr)
+
+        run_help([str(script), '--help'], REPOSITORY_ROOT)
+        run_help(['JKcollage.py', '--help'], application_dir)
+        run_help(
+            [str(script), '--help'],
+            REPOSITORY_ROOT,
+            [str(REPOSITORY_ROOT)],
+        )
+        with tempfile.TemporaryDirectory() as unrelated_dir:
+            run_help(
+                [str(script), '--help'],
+                REPOSITORY_ROOT,
+                [unrelated_dir, str(REPOSITORY_ROOT)],
+            )
+        run_help(['-m', 'JKcollage', '--help'], REPOSITORY_ROOT)
+
+    def test_runpy_compatibility_load_restores_sys_path(self):
+        script = REPOSITORY_ROOT / 'JKcollage' / 'JKcollage.py'
+        code = (
+            'import runpy, sys\n'
+            'path_object = sys.path\n'
+            'path_before = path_object[:]\n'
+            'namespace = runpy.run_path(' + repr(str(script)) + ', '
+            'run_name="jkcollage_compatibility")\n'
+            'assert sys.path is path_object\n'
+            'assert sys.path == path_before\n'
+            'import JKcollage\n'
+            'from JKcollage.packing.bric import BRIC_method\n'
+            'assert namespace["JK"] is JKcollage.JK\n'
+            'assert namespace["BRIC_method"] is BRIC_method\n'
+            'assert "models" not in sys.modules\n'
+            'assert "bric" not in sys.modules\n'
+        )
+        environment = os.environ.copy()
+        environment['PYTHONPATH'] = str(REPOSITORY_ROOT)
+        result = subprocess.run(
+            [sys.executable, '-c', code],
+            cwd=script.parent,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_runpy_import_failure_restores_sys_path(self):
+        script = REPOSITORY_ROOT / 'JKcollage' / 'JKcollage.py'
+        code = (
+            'import importlib, runpy, sys\n'
+            'path_object = sys.path\n'
+            'path_before = path_object[:]\n'
+            'original_import_module = importlib.import_module\n'
+            'def fail_cli_import(name, *args, **kwargs):\n'
+            '    if name == "JKcollage.cli":\n'
+            '        raise ImportError("intentional import failure")\n'
+            '    return original_import_module(name, *args, **kwargs)\n'
+            'importlib.import_module = fail_cli_import\n'
+            'try:\n'
+            '    try:\n'
+            '        runpy.run_path(' + repr(str(script)) + ', '
+            'run_name="jkcollage_compatibility")\n'
+            '    except ImportError as error:\n'
+            '        assert str(error) == "intentional import failure"\n'
+            '    else:\n'
+            '        raise AssertionError("compatibility import unexpectedly succeeded")\n'
+            'finally:\n'
+            '    importlib.import_module = original_import_module\n'
+            'assert sys.path is path_object\n'
+            'assert sys.path == path_before\n'
+        )
+        environment = os.environ.copy()
+        environment['PYTHONPATH'] = str(REPOSITORY_ROOT)
+        result = subprocess.run(
+            [sys.executable, '-c', code],
+            cwd=script.parent,
             env=environment,
             capture_output=True,
             text=True,

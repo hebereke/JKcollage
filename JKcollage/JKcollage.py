@@ -40,10 +40,11 @@ else:
     from pathlib import Path
 
     package_root = str(Path(__file__).resolve().parent.parent)
-    inserted_package_root = package_root not in sys.path
-    if inserted_package_root:
-        sys.path.insert(0, package_root)
+    original_sys_path = sys.path
+    original_path = original_sys_path[:]
     try:
+        original_sys_path.insert(0, package_root)
+        sys.path = original_sys_path
         _cli = importlib.import_module('JKcollage.cli')
         _geometry = importlib.import_module('JKcollage.geometry')
         _layout_statistics = importlib.import_module(
@@ -62,8 +63,8 @@ else:
         _shelf = importlib.import_module('JKcollage.packing.shelf')
         _rendering = importlib.import_module('JKcollage.rendering')
     finally:
-        if inserted_package_root:
-            sys.path.remove(package_root)
+        original_sys_path[:] = original_path
+        sys.path = original_sys_path
 
     PIL = _rendering.PIL
     _layout_error = _cli._layout_error
