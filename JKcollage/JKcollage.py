@@ -2229,6 +2229,10 @@ def find_image_files(folders, recursive=False):
         image_files.extend(glob.glob(pattern, recursive=recursive))
     return image_files
 
+def main():
+    import runpy
+    runpy.run_path(__file__, run_name='__main__')
+
 if __name__=='__main__':
     import argparse
     parser = argparse.ArgumentParser(prog = 'JKcollage',
