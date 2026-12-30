@@ -362,10 +362,10 @@ Use `--help` to see the full command-line help.
 
 ## Tests
 
-From the `JKcollage` directory, run:
+From the repository root, run:
 
 ```shell
-python -m unittest discover -s unittest -v
+python -m unittest discover -s JKcollage/unittest -v
 ```
 
 The tests use synthetic Pillow images and do not require CD-jacket files or a

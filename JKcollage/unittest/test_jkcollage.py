@@ -14,6 +14,8 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+from JKcollage.packing.bric import _bric_alignment, _bric_max_scale_error
+
 source_file = Path(__file__).resolve().parents[1] / 'JKcollage.py'
 spec = importlib.util.spec_from_file_location('jkcollage_module', source_file)
 if spec is None or spec.loader is None:
@@ -861,7 +863,7 @@ class TestBricMethod(unittest.TestCase):
         self.assertEqual(height, 400)
 
     def test_max_scale_error_is_relative_and_not_diluted_by_more_images(self):
-        error = jkcollage._bric_max_scale_error
+        error = _bric_max_scale_error
         self.assertEqual(error([math.log(1.5)] * 4), 0)
         for count in (3, 36):
             for factor in (1.5, 1 / 1.5):
@@ -1007,8 +1009,8 @@ class TestBricMethod(unittest.TestCase):
         self.assertEqual((height, shuffled), layout(1))
         self.assertNotEqual(shuffled, layout(2)[1])
         self.assertLess(
-            jkcollage._bric_alignment(shuffled, 800, height),
-            jkcollage._bric_alignment(original, 800, old_height),
+            _bric_alignment(shuffled, 800, height),
+            _bric_alignment(original, 800, old_height),
         )
         self.assertLessEqual(abs(height - old_height), old_height * 0.03)
         for i, rect in original.items():

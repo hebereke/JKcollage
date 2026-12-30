@@ -1,6 +1,5 @@
 from .JKcollage import (
     BL_method,
-    BRIC_method,
     CP_SAT_FLEX_MAX_INTEGER,
     CP_SAT_FLEX_OBJECTIVE_WEIGHTS,
     CP_SAT_FLEX_SCALE_PRECISION,
@@ -23,6 +22,7 @@ from .JKcollage import (
     validate_title_width,
 )
 from .models import JK, calculate_preferred_sizes, norm
+from .packing.bric import BRIC_method
 
 __all__ = [
     "JK",

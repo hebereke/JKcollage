@@ -74,3 +74,9 @@ class TestPackageAPI(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Create CD jacket collage image', result.stdout)
+
+    def test_bric_api_uses_extracted_implementation(self):
+        import JKcollage
+        from JKcollage.packing.bric import BRIC_method
+
+        self.assertIs(JKcollage.BRIC_method, BRIC_method)
