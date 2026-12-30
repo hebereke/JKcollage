@@ -41,6 +41,8 @@ def calculate_preferred_sizes(
 ):
     if type(W) is not int or W <= 0:
         raise ValueError('collage width must be a positive integer')
+    if not math.isfinite(area_tol) or not 0.0 <= area_tol < 1.0:
+        raise ValueError('area tolerance must be in the range [0, 1)')
     if not pics:
         raise ValueError('at least one source image is required')
     expect_area = W ** 2 - reserved_area
@@ -948,8 +950,6 @@ def CP_SAT_Flex_method(
 ):
     if type(W) is not int or W <= 0:
         raise ValueError('CP-SAT-Flex requires a positive integer width')
-    if not math.isfinite(area_tol) or not 0.0 <= area_tol < 1.0:
-        raise ValueError('area tolerance must be in the range [0, 1)')
     if not math.isfinite(size_tol) or not 0.0 <= size_tol < 1.0:
         raise ValueError('--size_tol must be in the range [0, 1)')
     if not math.isfinite(time_limit) or time_limit < 0:
@@ -2095,8 +2095,6 @@ def BRIC_method(
 ):
     if type(W) is not int or W <= 0:
         raise ValueError('BRIC requires a positive integer collage width')
-    if not math.isfinite(area_tol) or not 0.0 <= area_tol < 1.0:
-        raise ValueError('area tolerance must be in the range [0, 1)')
     if not pics:
         raise ValueError('BRIC requires at least one source image')
 

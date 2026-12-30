@@ -53,6 +53,24 @@ class TestFindImageFiles(unittest.TestCase):
 
 
 class TestNorm(unittest.TestCase):
+    def test_invalid_area_tolerance_is_rejected_by_direct_calls(self):
+        for value in (-0.1, 1.0, 1.1, math.nan, math.inf, -math.inf):
+            for method in (calculate_preferred_sizes, norm):
+                with self.subTest(area_tol=value, method=method.__name__):
+                    picture = SimpleNamespace(w=20, h=20, type=3, resize=mock.Mock())
+                    with self.assertRaisesRegex(ValueError, r'area tolerance.*\[0, 1\)'):
+                        method([picture], 100, area_tol=value)
+                    picture.resize.assert_not_called()
+                    self.assertEqual((picture.w, picture.h), (20, 20))
+
+    def test_valid_area_tolerance_boundaries(self):
+        picture = SimpleNamespace(w=20, h=20, type=3)
+        for value, unit in [(0.0, 512), (1 - 1 / 512**2, 1)]:
+            with self.subTest(area_tol=value):
+                sizes, actual = calculate_preferred_sizes([picture], 1024, area_tol=value)
+                self.assertEqual(actual, unit)
+                self.assertEqual(sizes, [(2 * unit, 2 * unit)])
+
     def test_zero_dimensions_rejected_before_modifying_or_resizing_images(self):
         for width, options in [
             (1, {}),
