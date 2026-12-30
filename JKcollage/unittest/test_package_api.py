@@ -114,3 +114,19 @@ class TestPackageAPI(unittest.TestCase):
 
         self.assertIs(JKcollage.CP_SAT_Flex_method, CP_SAT_Flex_method)
         self.assertIs(JKcollage.validate_layout_geometry, validate_layout_geometry)
+
+    def test_statistics_api_uses_extracted_implementation(self):
+        import JKcollage
+        from JKcollage.layout_statistics import (
+            calculate_layout_statistics,
+            format_layout_statistics,
+        )
+
+        self.assertIs(
+            JKcollage.calculate_layout_statistics,
+            calculate_layout_statistics,
+        )
+        self.assertIs(
+            JKcollage.format_layout_statistics,
+            format_layout_statistics,
+        )

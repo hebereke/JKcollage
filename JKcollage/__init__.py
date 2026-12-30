@@ -1,14 +1,16 @@
 from .JKcollage import (
-    calculate_layout_statistics,
     draw_result,
     find_image_files,
-    format_layout_statistics,
     frame_label_font_size,
     main,
     title,
     validate_title_width,
 )
 from .geometry import validate_layout_geometry
+from .layout_statistics import (
+    calculate_layout_statistics,
+    format_layout_statistics,
+)
 from .models import JK, calculate_preferred_sizes, norm
 from .packing.bl import BL_method, bl_candidates, is_feas
 from .packing.bric import BRIC_method

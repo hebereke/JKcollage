@@ -1272,6 +1272,21 @@ class TestLayoutStatistics(unittest.TestCase):
                     )
                 else:
                     layout, height = CP_SAT_method(pictures, width)
+            elif method == 'CP-SAT-Flex':
+                if stats_enabled:
+                    layout, height, solver_info = CP_SAT_Flex_method(
+                        pictures,
+                        width,
+                        time_limit=5,
+                        return_info=True,
+                        resample=False,
+                    )
+                else:
+                    layout, height = CP_SAT_Flex_method(
+                        pictures,
+                        width,
+                        time_limit=5,
+                    )
             else:
                 if stats_enabled:
                     layout, height, solver_info = PuLP_method(
@@ -1428,12 +1443,17 @@ class TestLayoutStatistics(unittest.TestCase):
                     )
 
     def test_all_supported_methods_produce_reportable_geometry(self):
-        for method in ('BL', 'Grid', 'MaxRects', 'CP-SAT', 'PuLP', 'BRIC'):
+        methods = (
+            'BL', 'Grid', 'MaxRects', 'CP-SAT', 'CP-SAT-Flex', 'PuLP', 'BRIC'
+        )
+        for method in methods:
             with self.subTest(method=method):
                 _, stats = self.run_method(method, stats_enabled=True)
                 self.assertEqual(stats['method'], method)
                 self.assertEqual(stats['image_count'], 2)
                 self.assertGreater(stats['canvas_height'], 0)
+                report = jkcollage.format_layout_statistics(stats)
+                self.assertIn('Packing method: {}'.format(method), report)
                 if method != 'BRIC':
                     self.assertEqual(stats['scale_variation_percent'], 0.0)
                 if method in ('CP-SAT', 'PuLP'):
