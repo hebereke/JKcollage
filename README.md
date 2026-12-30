@@ -123,6 +123,69 @@ no time limit. CP-SAT returns its best feasible result, or the MaxRects layout
 if it finds no solution before the limit. PuLP returns its best feasible
 solution when available.
 
+## Layout statistics
+
+Pass `--stats` to print layout statistics after a successful layout calculation.
+The option is disabled by default and does not change the selected layout or
+the generated image.
+
+```shell
+python JKcollage/JKcollage.py --method BRIC --stats --width 1000 --output Cover.jpg "path/to/Images"
+```
+
+The report uses the final integer image rectangles and canvas dimensions. For
+example (the numbers are illustrative):
+
+```text
+Layout statistics
+Packing method: BRIC
+Number of CD jacket images: 3
+Canvas: 1000 x 720 px
+Canvas area: 720000 px^2
+CD jacket image area: 442500 px^2
+Title area: 0 px^2
+Total occupied area: 442500 px^2
+Packing efficiency: 61.46%
+Wasted area: 277500 px^2
+Waste ratio: 38.54%
+Relative image scale variation: 8.31%
+Minimum relative image scale: 0.9100x
+Maximum relative image scale: 1.1300x
+Layout calculation elapsed time: 0.021234 seconds
+```
+
+Canvas area is `width * height`. CD jacket image area is the sum of the final
+image rectangle areas; title area is reported separately. Total occupied area
+is image area plus title area. Packing efficiency is occupied area divided by
+canvas area, and wasted area and waste ratio are the remaining area and its
+percentage of the canvas. Layout geometry is validated before these values are
+calculated.
+
+Relative image scale for each jacket is the square root of its final area
+divided by its preferred area. Preferred areas follow the existing
+normalization rules, including image classification, `--keep_aspect`,
+`--area_tol`, and reserved title area. The report shows the population
+coefficient of variation of these scales, plus their minimum and maximum. The
+title is excluded from the image count and scale measurements, but included in
+occupied area.
+
+Fixed-size methods (`BL`, `MaxRects`, `CP-SAT`, and `PuLP`) normally have zero
+relative scale variation because their final image dimensions equal their
+preferred dimensions. BRIC can change image sizes as part of its variable-size
+layout; compare its scale variation and minimum/maximum scales alongside
+packing efficiency when evaluating size balance. A high packing efficiency
+alone does not guarantee a visually balanced collage.
+
+For `CP-SAT` and `PuLP`, the report also includes solver status and, when
+available, an objective bound and optimality gap. If CP-SAT falls back to
+MaxRects, the actual fallback is shown. Heuristic methods do not claim
+optimality. The elapsed time uses `time.perf_counter()` and measures
+normalization plus layout/model/solver work: it begins immediately before
+normalization for fixed-size methods or the BRIC layout call, and ends when
+placement is complete. It excludes directory scanning, image decoding, title
+rendering, final image resampling, collage rendering, saving, and viewer
+startup.
+
 ## Options
 
 | Option | Default | Description |
@@ -135,6 +198,7 @@ solution when available.
 | `--keep_aspect` | off | Preserve each source image's aspect ratio when resizing. |
 | `--method` | `BL` | Packing method: `BL`, `MaxRects`, `CP-SAT`, `PuLP`, or `BRIC`. |
 | `--time_limit` | `0` | Maximum solver time in seconds for `CP-SAT` or `PuLP`; `0` means unlimited. Does not affect BRIC. |
+| `--stats` | off | Report validated geometry, area use, relative image scales, layout time, and solver details where available. |
 | `--title` | off | Add a title box. Existing methods insert it among the images; BRIC places it in a fixed band at the top. |
 | `--title_text` | `JKcollage` | Text for the title box. |
 | `--title_size` | `12` | Title font size. The rendered title box must fit within `--width`. |

@@ -1,5 +1,6 @@
 import os
 import math
+import time
 import PIL.Image
 import PIL.ImageDraw
 import PIL.ImageFont
@@ -76,14 +77,22 @@ def calculate_preferred_sizes(
     return preferred_sizes, unit_width
 
 
-def norm(pics, W, area_tol=0.0, keep_aspect=False, reserved_area=0.0):
+def norm(
+    pics,
+    W,
+    area_tol=0.0,
+    keep_aspect=False,
+    reserved_area=0.0,
+    resize=True,
+):
     preferred_sizes, unit_width = calculate_preferred_sizes(
         pics, W, area_tol, keep_aspect, reserved_area
     )
     for p, (width, height) in zip(pics, preferred_sizes):
         p.w = width
         p.h = height
-        p.resize()
+        if resize:
+            p.resize()
     return unit_width
 
 ## PuLP base solver
@@ -107,7 +116,20 @@ def shelf_pack(widths, heights, W):
     return x, y, height_upper_bound
 
 
-def PuLP_method(pics, W, time_limit=0.0):
+def _optimality_gap_percent(objective, objective_bound):
+    if objective is None or objective_bound is None:
+        return None
+    objective = float(objective)
+    objective_bound = float(objective_bound)
+    if not math.isfinite(objective) or not math.isfinite(objective_bound):
+        return None
+    difference = abs(objective - objective_bound)
+    if abs(objective) < 1e-12:
+        return 0.0 if difference < 1e-9 else None
+    return difference / abs(objective) * 100.0
+
+
+def PuLP_method(pics, W, time_limit=0.0, return_info=False):
     if not math.isfinite(time_limit) or time_limit < 0:
         raise ValueError('time limit must be a finite, non-negative number of seconds')
     N = len(pics)
@@ -203,7 +225,25 @@ def PuLP_method(pics, W, time_limit=0.0):
     for i in range(N):
         pics[i].x = int(round(value(x[i])))
         pics[i].y = int(round(value(y[i])))
-    return pics, int(round(value(H)))
+    packed_height = int(round(value(H)))
+    if not return_info:
+        return pics, packed_height
+
+    status_text = str(solve_stats.status_str or '')
+    time_limit_reached = 'time' in status_text.lower()
+    solver_info = {
+        'solver_status': 'Optimal' if optimality_proven else 'Feasible',
+        'time_limit_reached': time_limit_reached,
+        'objective': solve_stats.objective,
+        'objective_bound': solve_stats.best_bound,
+        'optimality_gap_percent': _optimality_gap_percent(
+            solve_stats.objective,
+            solve_stats.best_bound,
+        ),
+        'fallback_method': None,
+        'status_detail': status_text,
+    }
+    return pics, packed_height, solver_info
 
 
 def _split_free_rectangles(free_rectangles, used):
@@ -353,7 +393,7 @@ def MaxRects_method(pics, W):
     return pics, best_score[0]
 
 
-def CP_SAT_method(pics, W, time_limit=0.0):
+def CP_SAT_method(pics, W, time_limit=0.0, return_info=False):
     if not math.isfinite(time_limit) or time_limit < 0:
         raise ValueError('time limit must be a finite, non-negative number of seconds')
     from ortools.sat.python import cp_model
@@ -405,16 +445,58 @@ def CP_SAT_method(pics, W, time_limit=0.0):
     if time_limit > 0:
         solver.parameters.max_time_in_seconds = time_limit
     status = solver.Solve(model)
+    status_detail = solver.StatusName(status)
+    time_limit_reached = (
+        time_limit > 0 and solver.WallTime() >= time_limit
+    )
+    if status == cp_model.OPTIMAL:
+        solver_status = 'Optimal'
+    elif status == cp_model.FEASIBLE:
+        solver_status = 'Feasible'
+    elif status == cp_model.INFEASIBLE:
+        solver_status = 'Infeasible'
+    else:
+        solver_status = 'Unknown'
+
+    def make_solver_info(fallback_method=None):
+        has_incumbent = status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+        objective = solver.ObjectiveValue() if has_incumbent else None
+        objective_bound = (
+            solver.BestObjectiveBound()
+            if has_incumbent
+            else None
+        )
+        return {
+            'solver_status': solver_status,
+            'time_limit_reached': time_limit_reached,
+            'objective': objective,
+            'objective_bound': objective_bound,
+            'optimality_gap_percent': _optimality_gap_percent(
+                objective,
+                objective_bound,
+            ),
+            'fallback_method': fallback_method,
+            'status_detail': status_detail,
+        }
+
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         if time_limit > 0:
-            print(
-                'Warning: CP-SAT found no solution before the time limit; '
+            warning = (
+                'Warning: CP-SAT ended with status {}; '
                 'using the MaxRects layout.'
-            )
+            ).format(status_detail)
+            if time_limit_reached:
+                warning = warning.replace(
+                    '; using',
+                    ' after reaching the time limit; using',
+                )
+            print(warning)
+            if return_info:
+                return pics, initial_height, make_solver_info('MaxRects')
             return pics, initial_height
         raise RuntimeError(
             'CP-SAT did not find a feasible packing (status: {}).'.format(
-                solver.StatusName(status)
+                status_detail
             )
         )
     if status != cp_model.OPTIMAL:
@@ -425,7 +507,10 @@ def CP_SAT_method(pics, W, time_limit=0.0):
     for i, picture in enumerate(pics):
         picture.x = solver.Value(x_vars[i])
         picture.y = solver.Value(y_vars[i])
-    return pics, solver.Value(height)
+    packed_height = solver.Value(height)
+    if return_info:
+        return pics, packed_height, make_solver_info()
+    return pics, packed_height
 
 
 class _BricNode:
@@ -748,7 +833,14 @@ def _bric_improve(root, width, preferred, title_area, title_height):
     return root, rank, rectangles
 
 
-def BRIC_method(pics, W, area_tol=0.0, keep_aspect=False, title_pic=None):
+def BRIC_method(
+    pics,
+    W,
+    area_tol=0.0,
+    keep_aspect=False,
+    title_pic=None,
+    resample=True,
+):
     if type(W) is not int or W <= 0:
         raise ValueError('BRIC requires a positive integer collage width')
     if not math.isfinite(area_tol) or not 0.0 <= area_tol < 1.0:
@@ -877,10 +969,11 @@ def BRIC_method(pics, W, area_tol=0.0, keep_aspect=False, title_pic=None):
         picture.y = int(y + title_height)
         picture.w = int(image_width)
         picture.h = int(image_height)
-        picture.p = picture.orig_p.resize(
-            (picture.w, picture.h),
-            PIL.Image.LANCZOS,
-        )
+        if resample:
+            picture.p = picture.orig_p.resize(
+                (picture.w, picture.h),
+                PIL.Image.LANCZOS,
+            )
 
     output_pics = list(pics)
     if title_pic is not None:
@@ -891,6 +984,14 @@ def BRIC_method(pics, W, area_tol=0.0, keep_aspect=False, title_pic=None):
         title_pic.p = title_pic.orig_p
         output_pics.append(title_pic)
     return output_pics, best_rank[1] + title_height
+
+
+def _resize_layout_images(pics):
+    for picture in pics:
+        picture.p = picture.orig_p.resize(
+            (picture.w, picture.h),
+            PIL.Image.LANCZOS,
+        )
 
 
 ## BL base solver
@@ -933,6 +1034,186 @@ def BL_method(pics,W):
         pics[i].y = y[i]
         H = max(H, pics[i].y + pics[i].h)
     return pics, H
+
+def validate_layout_geometry(pics, width, height):
+    if not isinstance(width, int) or width <= 0:
+        raise ValueError('canvas width must be a positive integer')
+    if not isinstance(height, int) or height <= 0:
+        raise ValueError('canvas height must be a positive integer')
+    if len({id(picture) for picture in pics}) != len(pics):
+        raise ValueError('layout contains a duplicated image')
+
+    for picture in pics:
+        values = (picture.x, picture.y, picture.w, picture.h)
+        if any(not isinstance(value, int) for value in values):
+            raise ValueError('layout coordinates and dimensions must be integers')
+        if picture.w <= 0 or picture.h <= 0:
+            raise ValueError('layout image dimensions must be positive')
+        if picture.x < 0 or picture.y < 0:
+            raise ValueError('layout image coordinates must be non-negative')
+        if picture.x + picture.w > width or picture.y + picture.h > height:
+            raise ValueError('layout image extends outside the canvas')
+
+    for index, first in enumerate(pics):
+        for second in pics[index + 1:]:
+            if (
+                first.x < second.x + second.w
+                and second.x < first.x + first.w
+                and first.y < second.y + second.h
+                and second.y < first.y + first.h
+            ):
+                raise ValueError('layout contains overlapping images')
+
+
+def calculate_layout_statistics(
+    image_pics,
+    layout_pics,
+    preferred_sizes,
+    width,
+    height,
+    method,
+    elapsed_seconds,
+    title_pic=None,
+    solver_info=None,
+):
+    expected_pics = list(image_pics)
+    if title_pic is not None:
+        expected_pics.append(title_pic)
+    if (
+        len(layout_pics) != len(expected_pics)
+        or {id(picture) for picture in layout_pics}
+        != {id(picture) for picture in expected_pics}
+    ):
+        raise ValueError('layout does not contain each input image exactly once')
+    validate_layout_geometry(layout_pics, width, height)
+    if len(preferred_sizes) != len(image_pics):
+        raise ValueError('preferred sizes do not match the CD jacket images')
+    if not math.isfinite(elapsed_seconds) or elapsed_seconds < 0:
+        raise ValueError('layout calculation time must be finite and non-negative')
+
+    relative_scales = []
+    image_area = 0
+    for picture, (preferred_width, preferred_height) in zip(
+        image_pics, preferred_sizes
+    ):
+        if preferred_width <= 0 or preferred_height <= 0:
+            raise ValueError('preferred image dimensions must be positive')
+        image_area += picture.w * picture.h
+        preferred_area = preferred_width * preferred_height
+        relative_scales.append(
+            math.sqrt(picture.w * picture.h / preferred_area)
+        )
+
+    title_area = (
+        title_pic.w * title_pic.h
+        if title_pic is not None
+        else 0
+    )
+    canvas_area = width * height
+    occupied_area = image_area + title_area
+    wasted_area = canvas_area - occupied_area
+    if wasted_area < 0:
+        raise ValueError('occupied layout area exceeds the canvas area')
+
+    if relative_scales:
+        mean_scale = sum(relative_scales) / len(relative_scales)
+        variance = sum(
+            (scale - mean_scale) ** 2 for scale in relative_scales
+        ) / len(relative_scales)
+        scale_variation = (
+            math.sqrt(variance) / mean_scale * 100.0
+            if mean_scale > 0
+            else 0.0
+        )
+        minimum_scale = min(relative_scales)
+        maximum_scale = max(relative_scales)
+    else:
+        scale_variation = 0.0
+        minimum_scale = None
+        maximum_scale = None
+
+    return {
+        'method': method,
+        'image_count': len(image_pics),
+        'canvas_width': width,
+        'canvas_height': height,
+        'canvas_area': canvas_area,
+        'image_area': image_area,
+        'title_area': title_area,
+        'occupied_area': occupied_area,
+        'packing_efficiency_percent': occupied_area / canvas_area * 100.0,
+        'wasted_area': wasted_area,
+        'waste_ratio_percent': wasted_area / canvas_area * 100.0,
+        'scale_variation_percent': scale_variation,
+        'minimum_relative_scale': minimum_scale,
+        'maximum_relative_scale': maximum_scale,
+        'elapsed_seconds': elapsed_seconds,
+        'solver_info': dict(solver_info) if solver_info is not None else None,
+    }
+
+
+def format_layout_statistics(stats):
+    lines = [
+        'Layout statistics',
+        'Packing method: {}'.format(stats['method']),
+        'Number of CD jacket images: {}'.format(stats['image_count']),
+        'Canvas: {} x {} px'.format(
+            stats['canvas_width'],
+            stats['canvas_height'],
+        ),
+        'Canvas area: {} px^2'.format(stats['canvas_area']),
+        'CD jacket image area: {} px^2'.format(stats['image_area']),
+        'Title area: {} px^2'.format(stats['title_area']),
+        'Total occupied area: {} px^2'.format(stats['occupied_area']),
+        'Packing efficiency: {:.2f}%'.format(
+            stats['packing_efficiency_percent']
+        ),
+        'Wasted area: {} px^2'.format(stats['wasted_area']),
+        'Waste ratio: {:.2f}%'.format(stats['waste_ratio_percent']),
+        'Relative image scale variation: {:.2f}%'.format(
+            stats['scale_variation_percent']
+        ),
+    ]
+    minimum_scale = stats['minimum_relative_scale']
+    maximum_scale = stats['maximum_relative_scale']
+    lines.extend([
+        'Minimum relative image scale: {}'.format(
+            'N/A' if minimum_scale is None else '{:.4f}x'.format(minimum_scale)
+        ),
+        'Maximum relative image scale: {}'.format(
+            'N/A' if maximum_scale is None else '{:.4f}x'.format(maximum_scale)
+        ),
+        'Layout calculation elapsed time: {:.6f} seconds'.format(
+            stats['elapsed_seconds']
+        ),
+    ])
+
+    solver_info = stats['solver_info']
+    if solver_info is not None:
+        solver_status = solver_info['solver_status']
+        if solver_info.get('time_limit_reached'):
+            solver_status += ' (time limit reached)'
+        lines.append('Solver status: {}'.format(solver_status))
+        if solver_info.get('objective_bound') is not None:
+            lines.append(
+                'Objective bound: {}'.format(
+                    solver_info['objective_bound']
+                )
+            )
+        if solver_info.get('optimality_gap_percent') is not None:
+            lines.append(
+                'Optimality gap: {:.2f}%'.format(
+                    solver_info['optimality_gap_percent']
+                )
+            )
+        if solver_info.get('fallback_method') is not None:
+            lines.append(
+                'Actual fallback method: {}'.format(
+                    solver_info['fallback_method']
+                )
+            )
+    return '\n'.join(lines)
+
 
 def draw_result(pics, H, W, output, *,\
     bg, display_result, frame_only, frame_width, font_size, font_name):
@@ -1030,6 +1311,8 @@ if __name__=='__main__':
     parser.add_argument('--time_limit',\
         help = 'maximum PuLP or CP-SAT solver time in seconds; 0 means no limit',
         type = float, default = 0.0, metavar = 'SECONDS')
+    parser.add_argument('--stats',\
+        help = 'report layout statistics', action = 'store_true')
     parser.add_argument('--frame_only',\
         help = 'output frame only', action = 'store_true')
     parser.add_argument('--frame_width',\
@@ -1076,55 +1359,115 @@ if __name__=='__main__':
         title_area = title_im.width * title_im.height
     else:
         title_area = 0.0
+    image_pics = list(pics)
+    title_pic = None
+    solver_info = None
+    preferred_sizes = None
     if args.method == 'BRIC':
         title_pic = JK(title_im) if args.title else None
         try:
             if not pics:
                 raise ValueError('BRIC requires at least one source image')
-            _, unit_width = calculate_preferred_sizes(
-                pics,
-                args.width,
-                area_tol=args.area_tol,
-                keep_aspect=args.keep_aspect,
-                reserved_area=title_area,
-            )
+            if args.stats:
+                preferred_sizes, unit_width = calculate_preferred_sizes(
+                    pics,
+                    args.width,
+                    area_tol=args.area_tol,
+                    keep_aspect=args.keep_aspect,
+                    reserved_area=title_area,
+                )
+            else:
+                _, unit_width = calculate_preferred_sizes(
+                    pics,
+                    args.width,
+                    area_tol=args.area_tol,
+                    keep_aspect=args.keep_aspect,
+                    reserved_area=title_area,
+                )
+            started_at = time.perf_counter() if args.stats else None
             pics, height = BRIC_method(
                 pics,
                 args.width,
                 area_tol=args.area_tol,
                 keep_aspect=args.keep_aspect,
                 title_pic=title_pic,
+                resample=not args.stats,
             )
+            if args.stats:
+                elapsed_seconds = time.perf_counter() - started_at
         except ValueError as error:
             parser.error(str(error))
     else:
+        if args.stats:
+            preferred_sizes, _ = calculate_preferred_sizes(
+                pics,
+                args.width,
+                area_tol=args.area_tol,
+                keep_aspect=args.keep_aspect,
+                reserved_area=title_area,
+            )
+        started_at = time.perf_counter() if args.stats else None
         unit_width = norm(
             pics,
             args.width,
             area_tol=args.area_tol,
             keep_aspect=args.keep_aspect,
             reserved_area=title_area,
+            resize=not args.stats,
         )
         if args.title:
+            title_pic = JK(title_im)
             title_order = random.choice([i for i in range(len(pics))])
             orig_pics = pics
             pics = []
             for i in range(len(orig_pics)):
                 if i == title_order:
-                    pics.append(JK(title_im))
+                    pics.append(title_pic)
                 pics.append(orig_pics[i])
         if args.method == 'PuLP':
-            pics, height = PuLP_method(
-                pics, args.width, time_limit=args.time_limit
-            )
+            if args.stats:
+                pics, height, solver_info = PuLP_method(
+                    pics,
+                    args.width,
+                    time_limit=args.time_limit,
+                    return_info=True,
+                )
+            else:
+                pics, height = PuLP_method(
+                    pics, args.width, time_limit=args.time_limit
+                )
         elif args.method == 'CP-SAT':
-            pics, height = CP_SAT_method(
-                pics, args.width, time_limit=args.time_limit
-            )
+            if args.stats:
+                pics, height, solver_info = CP_SAT_method(
+                    pics,
+                    args.width,
+                    time_limit=args.time_limit,
+                    return_info=True,
+                )
+            else:
+                pics, height = CP_SAT_method(
+                    pics, args.width, time_limit=args.time_limit
+                )
         elif args.method == 'MaxRects':
             pics, height = MaxRects_method(pics, args.width)
         elif args.method == 'BL':
             pics, height = BL_method(pics, args.width)
+        if args.stats:
+            elapsed_seconds = time.perf_counter() - started_at
+    if args.stats:
+        stats = calculate_layout_statistics(
+            image_pics,
+            pics,
+            preferred_sizes,
+            args.width,
+            height,
+            args.method,
+            elapsed_seconds,
+            title_pic=title_pic,
+            solver_info=solver_info,
+        )
+        print(format_layout_statistics(stats))
+        _resize_layout_images(image_pics)
     font_size = frame_label_font_size(unit_width)
     draw_result(pics, height, args.width, args.output,\
         display_result = args.display_result,\
