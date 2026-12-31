@@ -50,29 +50,31 @@ def calculate_preferred_sizes(
     unit_width = math.floor(math.sqrt(1 - area_tol) * desired_width)
     preferred_sizes = []
     for p in pics:
+        source_width = getattr(p, 'orig_w', p.w)
+        source_height = getattr(p, 'orig_h', p.h)
         if p.type == 1:
-            ratio = unit_width / p.w
+            ratio = unit_width / source_width
             if keep_aspect:
                 preferred_sizes.append(
-                    (unit_width, math.floor(ratio * p.h))
+                    (unit_width, math.floor(ratio * source_height))
                 )
             else:
                 preferred_sizes.append((unit_width, 2 * unit_width))
         elif p.type == 2:
-            ratio = unit_width / p.h
+            ratio = unit_width / source_height
             if keep_aspect:
                 preferred_sizes.append(
-                    (math.floor(ratio * p.w), unit_width)
+                    (math.floor(ratio * source_width), unit_width)
                 )
             else:
                 preferred_sizes.append((2 * unit_width, unit_width))
         elif p.type == 3:
-            ratio = 2 * unit_width / max(p.w, p.h)
+            ratio = 2 * unit_width / max(source_width, source_height)
             if keep_aspect:
                 preferred_sizes.append(
                     (
-                        math.floor(ratio * p.w),
-                        math.floor(ratio * p.h),
+                        math.floor(ratio * source_width),
+                        math.floor(ratio * source_height),
                     )
                 )
             else:

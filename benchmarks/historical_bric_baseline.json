@@ -1,0 +1,64 @@
+{
+  "label": "Historical Phase 1B benchmark; superseded timing scope",
+  "environment": {
+    "platform": "Windows 11",
+    "python": "3.14.11",
+    "pillow": "13.0.0",
+    "width": 1000,
+    "seed": 41291,
+    "keep_aspect": true,
+    "repeats_per_input_distribution": 3
+  },
+  "timing_scope": "Historical timings wrapped the benchmark helper, so they included Pillow image construction and validate_layout_geometry in addition to BRIC_method. They are not directly comparable to corrected method-only timings.",
+  "time_aggregation": "Each input distribution reports the median of three runs; values below are the median across the three distributions.",
+  "median_seconds_by_image_count_and_mode": {
+    "50": {
+      "plain": 0.535,
+      "shuffle": 0.562,
+      "stagger": 0.517
+    },
+    "100": {
+      "plain": 1.390,
+      "shuffle": 1.326,
+      "stagger": 1.408
+    },
+    "250": {
+      "plain": 7.546,
+      "shuffle": 7.500,
+      "stagger": 7.615
+    },
+    "500": {
+      "plain": 21.209,
+      "shuffle": 22.160,
+      "stagger": 21.757
+    }
+  },
+  "rank_evaluations_across_input_distributions": {
+    "50": [5835, 7002],
+    "100": [789, 13414],
+    "250": [11946, 23872],
+    "500": [15967, 27934]
+  },
+  "shuffle_layout_evaluations": {
+    "plain": 0,
+    "shuffle": 32,
+    "stagger": 96
+  },
+  "example_500_varied_aspect_stagger": {
+    "height": 1218,
+    "scale_cv": 0.14359829706934568,
+    "worst_scale_deviation_percent": 56.00000000000001,
+    "objective_score": 0.08834852326299171,
+    "objective_components": {
+      "E_area": 0.07339888102551033,
+      "E_scale": 0.00010766904142841453,
+      "E_canvas": 0.03889185087048537,
+      "E_max": 0.23638081262097613,
+      "E_extreme": 0.0,
+      "E_unused": 0.0,
+      "E_round": 0.00025904710036438704
+    },
+    "rank_evaluations": 27934,
+    "shuffle_layout_evaluations": 96
+  }
+}

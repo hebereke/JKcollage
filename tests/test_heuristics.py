@@ -22,9 +22,23 @@ from JKcollage import (
     calculate_layout_statistics,
     calculate_preferred_sizes,
     frame_label_font_size,
+    norm,
     validate_layout_geometry,
 )
-from JKcollage.packing.bric import _bric_alignment, _bric_max_scale_error, _bric_seams
+from JKcollage.packing import bric as bric_module
+from JKcollage.packing.bric import (
+    _BRIC_OBJECTIVE_WEIGHTS,
+    _BRIC_SHUFFLE_ATTEMPTS,
+    _BRIC_STAGGER_REFINEMENT_ATTEMPTS,
+    _bric_alignment,
+    _bric_build_tree,
+    _bric_max_scale_error,
+    _bric_objective_breakdown,
+    _bric_preferred_areas,
+    _bric_score,
+    _bric_seams,
+    _bric_shuffle_layout,
+)
 from tests.support import source_file
 
 
@@ -261,6 +275,10 @@ class TestBricMethod(unittest.TestCase):
         if title_pic is not None:
             expected.append(title_pic)
         self.assertEqual(len(result), len(expected))
+        self.assertCountEqual(
+            [id(picture) for picture in result],
+            [id(picture) for picture in expected],
+        )
         self.assertEqual(
             {id(picture) for picture in result},
             {id(picture) for picture in expected},
@@ -419,6 +437,124 @@ class TestBricMethod(unittest.TestCase):
         )
         self.assertEqual(picture.orig_p.size, (137, 211))
         self.assert_valid_layout(pictures, result, 997, height)
+
+    def test_bric_reuse_preserves_source_based_preferred_sizes(self):
+        pictures = [
+            self.make_picture((137, 211)),
+            self.make_picture((211, 137)),
+        ]
+
+        preferred_before, _ = calculate_preferred_sizes(
+            pictures, 997, keep_aspect=True
+        )
+        BRIC_method(
+            pictures,
+            997,
+            keep_aspect=True,
+            shuffle=True,
+            seed=1,
+            resample=False,
+        )
+        preferred_after, _ = calculate_preferred_sizes(
+            pictures, 997, keep_aspect=True
+        )
+
+        self.assertEqual(preferred_before, [(457, 704), (704, 457)])
+        self.assertEqual(preferred_after, preferred_before)
+        self.assertEqual(
+            [(p.x, p.y, p.w, p.h) for p in pictures],
+            [(0, 0, 296, 455), (296, 0, 701, 455)],
+        )
+
+    def test_reused_pictures_match_fresh_bric_layouts(self):
+        sizes = [(137, 211), (211, 137), (100, 100), (79, 143)]
+        modes = (
+            (False, False, False),
+            (False, True, False),
+            (False, True, True),
+            (True, False, False),
+            (True, True, False),
+            (True, True, True),
+        )
+        for keep_aspect, shuffle, stagger in modes:
+            for resample in (False, True):
+                with self.subTest(
+                    keep_aspect=keep_aspect,
+                    shuffle=shuffle,
+                    stagger=stagger,
+                    resample=resample,
+                ):
+                    options = {
+                        'keep_aspect': keep_aspect,
+                        'shuffle': shuffle,
+                        'stagger': stagger,
+                        'seed': 1 if shuffle else None,
+                        'resample': resample,
+                    }
+                    fresh = [self.make_picture(size) for size in sizes]
+                    reused = [self.make_picture(size) for size in sizes]
+                    original_bytes = [
+                        p.orig_p.tobytes() for p in reused
+                    ]
+                    preferred_before_norm, _ = calculate_preferred_sizes(
+                        reused, 997, keep_aspect=keep_aspect
+                    )
+                    norm(
+                        reused,
+                        701,
+                        keep_aspect=keep_aspect,
+                        resize=True,
+                    )
+
+                    fresh_layout, fresh_height = BRIC_method(
+                        fresh, 997, **options
+                    )
+                    reused_layout, reused_height = BRIC_method(
+                        reused, 997, **options
+                    )
+
+                    self.assertEqual(reused_height, fresh_height)
+                    self.assertEqual(
+                        [(p.x, p.y, p.w, p.h) for p in reused],
+                        [(p.x, p.y, p.w, p.h) for p in fresh],
+                    )
+                    self.assertEqual(
+                        calculate_preferred_sizes(
+                            reused, 997, keep_aspect=keep_aspect
+                        ),
+                        calculate_preferred_sizes(
+                            fresh, 997, keep_aspect=keep_aspect
+                        ),
+                    )
+                    self.assertEqual(
+                        calculate_preferred_sizes(
+                            reused, 997, keep_aspect=keep_aspect
+                        )[0],
+                        preferred_before_norm,
+                    )
+                    self.assertEqual(
+                        calculate_layout_statistics(
+                            reused, reused_layout,
+                            calculate_preferred_sizes(
+                                reused, 997, keep_aspect=keep_aspect
+                            )[0],
+                            997, reused_height, 'BRIC', 0,
+                        ),
+                        calculate_layout_statistics(
+                            fresh, fresh_layout,
+                            calculate_preferred_sizes(
+                                fresh, 997, keep_aspect=keep_aspect
+                            )[0],
+                            997, fresh_height, 'BRIC', 0,
+                        ),
+                    )
+                    self.assertEqual(
+                        [p.orig_p.tobytes() for p in reused],
+                        original_bytes,
+                    )
+                    self.assertEqual(
+                        [p.orig_p.size for p in reused], sizes
+                    )
 
     def test_mixed_normalized_shapes_remain_close_to_their_targets(self):
         pictures, result, height, _ = self.pack(
@@ -587,6 +723,206 @@ class TestBricMethod(unittest.TestCase):
             [(p.x, p.y, p.w, p.h) for p in first],
             [(p.x, p.y, p.w, p.h) for p in second],
         )
+
+    def test_objective_breakdown_preserves_existing_score(self):
+        preferred = [(100.0, 100.0, 1.0)] * 4
+        root = _bric_build_tree(
+            [0, 1, 2, 3],
+            [1.0] * 4,
+            random.Random(123),
+        )
+        areas, total_area = _bric_preferred_areas(preferred)
+        scored = _bric_score(
+            root, 200, preferred, 0, 0, 200, areas, total_area
+        )
+        _, photo_height, rectangles = scored
+        breakdown = _bric_objective_breakdown(
+            rectangles,
+            photo_height,
+            200,
+            preferred,
+            0,
+            0,
+            200,
+            areas,
+            total_area,
+        )
+
+        self.assertEqual(scored[0], 0.720679520877302)
+        self.assertEqual(scored[0], breakdown['score'])
+        self.assertEqual(
+            set(breakdown['components']),
+            set(_BRIC_OBJECTIVE_WEIGHTS),
+        )
+        self.assertAlmostEqual(
+            sum(breakdown['weighted_components'].values()),
+            scored[0],
+            places=15,
+        )
+        self.assertEqual(areas, (10000.0,) * 4)
+        self.assertEqual(total_area, 40000.0)
+
+    def test_shuffle_search_attempt_phase_boundaries(self):
+        root = _bric_build_tree(
+            [0, 1, 2, 3], [1.0] * 4, random.Random(5)
+        )
+        rectangles = {
+            0: (0, 0, 1, 1),
+            1: (1, 0, 1, 1),
+            2: (0, 1, 1, 1),
+            3: (1, 1, 1, 1),
+        }
+        preferred = [(1.0, 1.0)] * 4
+        self.assertEqual(_BRIC_SHUFFLE_ATTEMPTS, 32)
+        self.assertEqual(_BRIC_STAGGER_REFINEMENT_ATTEMPTS, 64)
+
+        for expected_attempts, stagger_preferred in (
+            (_BRIC_SHUFFLE_ATTEMPTS, None),
+            (
+                _BRIC_SHUFFLE_ATTEMPTS
+                + _BRIC_STAGGER_REFINEMENT_ATTEMPTS,
+                preferred,
+            ),
+        ):
+            with self.subTest(stagger=stagger_preferred is not None):
+                with mock.patch.object(
+                    bric_module, '_bric_layout', return_value=None
+                ), mock.patch.object(
+                    bric_module, '_bric_rearrange', return_value=root
+                ) as rearrange:
+                    _bric_shuffle_layout(
+                        root,
+                        2,
+                        2,
+                        rectangles,
+                        1,
+                        stagger_preferred,
+                    )
+                self.assertEqual(rearrange.call_count, expected_attempts)
+
+    def test_seeded_randomized_layouts_are_valid_and_repeatable(self):
+        seed = 731_927
+        rng = random.Random(seed)
+        catalog = [
+            (20, 20), (20, 40), (40, 20), (31, 47), (47, 31),
+            (7, 53), (53, 7), (137, 211), (211, 137),
+        ]
+        cases = [
+            (
+                [(10, 20), (20, 10), (10, 10)],
+                11,
+                0.0,
+                False,
+                False,
+                False,
+                None,
+            )
+        ]
+        for case_index in range(10):
+            sizes = [
+                rng.choice(catalog)
+                for _ in range(rng.randint(2, 8))
+            ]
+            width = rng.choice((97, 127, 997))
+            title_size = (
+                (width - 13, 3 + case_index % 5)
+                if case_index in (0, 4, 8)
+                else None
+            )
+            shuffle = case_index % 3 != 0
+            cases.append(
+                (
+                    sizes,
+                    width,
+                    (0.0, 0.1, 0.35, 0.5)[case_index % 4],
+                    bool(case_index % 2),
+                    shuffle,
+                    case_index % 4 == 3 and shuffle,
+                    title_size,
+                )
+            )
+
+        global_random_state = random.getstate()
+        for case_index, (
+            sizes,
+            width,
+            area_tol,
+            keep_aspect,
+            shuffle,
+            stagger,
+            title_size,
+        ) in enumerate(cases):
+            with self.subTest(
+                seed=seed,
+                dimensions=sizes,
+                width=width,
+                area_tol=area_tol,
+                keep_aspect=keep_aspect,
+                shuffle=shuffle,
+                stagger=stagger,
+                title=title_size,
+            ):
+                options = {
+                    'area_tol': area_tol,
+                    'keep_aspect': keep_aspect,
+                    'shuffle': shuffle,
+                    'stagger': stagger,
+                    'seed': seed + case_index if shuffle else None,
+                }
+                runs = []
+                for _ in range(2):
+                    pictures = [self.make_picture(size) for size in sizes]
+                    title_pic = (
+                        self.make_picture(title_size)
+                        if title_size is not None
+                        else None
+                    )
+                    preferred, _ = calculate_preferred_sizes(
+                        pictures,
+                        width,
+                        area_tol=area_tol,
+                        keep_aspect=keep_aspect,
+                        reserved_area=(
+                            title_size[0] * title_size[1]
+                            if title_size is not None else 0
+                        ),
+                    )
+                    result, height = BRIC_method(
+                        pictures,
+                        width,
+                        title_pic=title_pic,
+                        **options,
+                    )
+                    self.assert_valid_layout(
+                        pictures, result, width, height, title_pic
+                    )
+                    if title_pic is not None:
+                        self.assertEqual(
+                            (title_pic.x, title_pic.y),
+                            ((width - title_pic.w) // 2, 0),
+                        )
+                        self.assertTrue(
+                            all(picture.y >= title_pic.h for picture in pictures)
+                        )
+                    stats = calculate_layout_statistics(
+                        pictures,
+                        result,
+                        preferred,
+                        width,
+                        height,
+                        'BRIC',
+                        0,
+                        title_pic,
+                    )
+                    runs.append(
+                        (
+                            height,
+                            [(p.x, p.y, p.w, p.h) for p in pictures],
+                            stats,
+                        )
+                    )
+                self.assertEqual(runs[0], runs[1])
+        self.assertEqual(random.getstate(), global_random_state)
 
     def test_rejects_invalid_width_empty_images_and_oversized_title(self):
         with self.assertRaisesRegex(ValueError, 'positive integer'):

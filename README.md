@@ -164,8 +164,12 @@ The terms are:
 The preferred sizes use the existing portrait, landscape, and square
 classification. Without `--keep_aspect`, their target shapes are portrait
 `1 x 2`, landscape `2 x 1`, and square `2 x 2`. With `--keep_aspect`, each
-source ratio is used instead. All final dimensions are integers; aspect ratios
-can differ by unavoidable pixel rounding.
+source ratio is used instead. For `JK` images, preferences derive from the
+original source dimensions even after normalization or a prior layout, so
+reusing an instance does not change its target. Pixel preferences are floored
+to integers; BRIC scoring retains continuous source ratios before final pixel
+rounding. All final dimensions are integers, so aspect ratios can differ by
+unavoidable pixel rounding.
 
 With the same ordered inputs and settings, BRIC is deterministic by default.
 Add `--bric_shuffle` for a fresh random arrangement on each run, or supply
@@ -189,14 +193,60 @@ For more staggered boundaries, add `--bric_stagger`:
 python JKcollage/JKcollage.py --method BRIC --bric_shuffle --bric_stagger --seed 1 --keep_aspect --width 1000 "path/to/Images"
 ```
 
-This option scores the same 32 candidates and then tries up to 64 local
-rearrangements of the best tree. It penalizes seams that nearly meet across
-a cut, using 10% of the square root of the mean photo area as the distance
-threshold. It also considers exact alignment, relative scale variation and
-the largest log-scale deviation from the median. These measures can trade
-off against each other. The 8% and 3% limits always refer to the original
-BRIC layout. If no candidate improves the combined score, that layout stays
-unchanged. Omit `--bric_stagger` to reproduce the original shuffle.
+Stagger uses its combined seam score from the initial layout and all 32
+whole-tree attempts, then tries up to 64 local subtree refinements of the best
+tree. Refinement attempts can be skipped when there is no eligible subtree.
+The score penalizes seams that nearly meet across a cut, using 10% of the
+square root of the mean photo area as the distance threshold. It also considers
+exact alignment, relative scale variation and the largest log-scale deviation
+from the median. These measures can trade off against each other. The 8% and
+3% limits always refer to the original BRIC layout. If no candidate improves
+the combined score, that layout stays unchanged. Omit `--bric_stagger` to
+reproduce the original shuffle.
+
+Run the opt-in BRIC benchmark from the repository root with:
+
+```shell
+python benchmarks/benchmark_bric.py
+```
+
+It reports environment details and one JSON record per image count, input
+distribution and search mode. The default counts are 50, 100, 250 and 500;
+the cases include identical squares, mixed normalized jackets and varied
+source aspect ratios, under both `keep_aspect` modes. Timing is the median
+`BRIC_method()` call time over three fresh-input runs; image construction and
+geometry validation are outside the timed region. Candidate counts include
+valid and invalid scored-tree and shuffle layout evaluations; refinements
+skipped before layout are excluded. The report includes final height, scale
+coefficient of variation, worst relative scale deviation, raw and weighted
+main-objective terms, and separate alignment, seam and stagger scores. For a
+shorter development run, use `--sizes 50,100 --repeats 1`.
+
+The corrected Phase 1B records are preserved in
+[corrected_bric_baseline.jsonl](./benchmarks/corrected_bric_baseline.jsonl).
+
+The Phase 1B timing results collected before the timing-scope correction are
+preserved in [historical_bric_baseline.json](./benchmarks/historical_bric_baseline.json).
+Those timings also include Pillow image construction and geometry validation,
+so they are historical only and must not be compared directly with the
+method-only results.
+
+Compare the Phase 2A search strategies with:
+
+```shell
+python benchmarks/compare_bric_search.py
+```
+
+This experiment runs the 12-image regression fixture and 25-, 50- and
+100-image collections across identical-square, mixed-normalized and varied
+aspect-ratio inputs, in both `keep_aspect` modes. It compares the unchanged
+two-pass baseline with Deep 4, Deep 8, Selective 3 and Selective 5. Search
+timings cover `_bric_search()` only; common preference/setup work, image
+construction, validation and candidate-count instrumentation are excluded.
+Each local descent stops at convergence, and all strategies stop on a zero
+objective. The experiment does not change BRIC's production default or public
+API. The per-case results are preserved in
+[bric_search_comparison.jsonl](./benchmarks/bric_search_comparison.jsonl).
 
 BRIC handles `--title` as a fixed-height, full-width band above the photo
 layout. The title is centered in that band and keeps its rendered width and

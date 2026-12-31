@@ -7,6 +7,19 @@ import PIL.Image
 from ..models import calculate_preferred_sizes
 
 
+_BRIC_OBJECTIVE_WEIGHTS = {
+    'E_area': 0.40,
+    'E_scale': 0.30,
+    'E_canvas': 0.30,
+    'E_max': 0.20,
+    'E_extreme': 0.20,
+    'E_unused': 0.05,
+    'E_round': 0.05,
+}
+_BRIC_SHUFFLE_ATTEMPTS = 32
+_BRIC_STAGGER_REFINEMENT_ATTEMPTS = 64
+
+
 class _BricNode:
     __slots__ = ('index', 'left', 'right', 'horizontal', 'ratio')
 
@@ -308,19 +321,26 @@ def _bric_max_scale_error(log_scales):
     return max(max(log_scales) - center, center - min(log_scales)) ** 2
 
 
-def _bric_score(root, width, preferred, title_area, title_height, target_height):
-    layout = _bric_layout(root, width)
-    if layout is None:
-        return None
-    photo_height, rectangles = layout
-    if len(rectangles) != len(preferred):
-        return None
+def _bric_preferred_areas(preferred):
+    areas = tuple(width * height for width, height, _ in preferred)
+    return areas, sum(areas)
 
-    preferred_areas = [
-        preferred_width * preferred_height
-        for preferred_width, preferred_height, _ in preferred
-    ]
-    total_preferred_area = sum(preferred_areas)
+
+def _bric_objective_breakdown(
+    rectangles,
+    photo_height,
+    width,
+    preferred,
+    title_area,
+    title_height,
+    target_height,
+    preferred_areas=None,
+    total_preferred_area=None,
+):
+    if preferred_areas is None or total_preferred_area is None:
+        preferred_areas, total_preferred_area = _bric_preferred_areas(
+            preferred
+        )
     actual_areas = [
         rectangles[index][2] * rectangles[index][3]
         for index in range(len(preferred))
@@ -369,21 +389,87 @@ def _bric_score(root, width, preferred, title_area, title_height, target_height)
         0.0,
         (canvas_area - title_area - total_actual_area) / canvas_area,
     )
+    max_scale_error = _bric_max_scale_error(log_scales)
     score = (
-        0.40 * relative_area_error
-        + 0.30 * global_scale_error
-        + 0.30 * canvas_error
-        + 0.20 * _bric_max_scale_error(log_scales)
-        + 0.20 * scale_extreme_error
-        + 0.05 * unused_area
-        + 0.05 * aspect_rounding_error
+        _BRIC_OBJECTIVE_WEIGHTS['E_area'] * relative_area_error
+        + _BRIC_OBJECTIVE_WEIGHTS['E_scale'] * global_scale_error
+        + _BRIC_OBJECTIVE_WEIGHTS['E_canvas'] * canvas_error
+        + _BRIC_OBJECTIVE_WEIGHTS['E_max'] * max_scale_error
+        + _BRIC_OBJECTIVE_WEIGHTS['E_extreme'] * scale_extreme_error
+        + _BRIC_OBJECTIVE_WEIGHTS['E_unused'] * unused_area
+        + _BRIC_OBJECTIVE_WEIGHTS['E_round'] * aspect_rounding_error
     )
-    return score, photo_height, rectangles
+    components = {
+        'E_area': relative_area_error,
+        'E_scale': global_scale_error,
+        'E_canvas': canvas_error,
+        'E_max': max_scale_error,
+        'E_extreme': scale_extreme_error,
+        'E_unused': unused_area,
+        'E_round': aspect_rounding_error,
+    }
+    return {
+        'score': score,
+        'components': components,
+        'weighted_components': {
+            name: _BRIC_OBJECTIVE_WEIGHTS[name] * value
+            for name, value in components.items()
+        },
+    }
 
 
-def _bric_rank(root, width, preferred, title_area, title_height, target_height):
+def _bric_score(
+    root,
+    width,
+    preferred,
+    title_area,
+    title_height,
+    target_height,
+    preferred_areas=None,
+    total_preferred_area=None,
+):
+    layout = _bric_layout(root, width)
+    if layout is None:
+        return None
+    photo_height, rectangles = layout
+    if len(rectangles) != len(preferred):
+        return None
+
+    breakdown = _bric_objective_breakdown(
+        rectangles,
+        photo_height,
+        width,
+        preferred,
+        title_area,
+        title_height,
+        target_height,
+        preferred_areas,
+        total_preferred_area,
+    )
+    if breakdown is None:
+        return None
+    return breakdown['score'], photo_height, rectangles
+
+
+def _bric_rank(
+    root,
+    width,
+    preferred,
+    title_area,
+    title_height,
+    target_height,
+    preferred_areas=None,
+    total_preferred_area=None,
+):
     score_result = _bric_score(
-        root, width, preferred, title_area, title_height, target_height
+        root,
+        width,
+        preferred,
+        title_area,
+        title_height,
+        target_height,
+        preferred_areas,
+        total_preferred_area,
     )
     if score_result is None:
         return None, None
@@ -391,14 +477,32 @@ def _bric_rank(root, width, preferred, title_area, title_height, target_height):
     return (score, height, _bric_tree_key(root)), rectangles
 
 
-def _bric_improve(root, width, preferred, title_area, title_height, target_height):
+def _bric_improve(
+    root,
+    width,
+    preferred,
+    title_area,
+    title_height,
+    target_height,
+    preferred_areas=None,
+    total_preferred_area=None,
+    max_passes=2,
+):
     rank, rectangles = _bric_rank(
-        root, width, preferred, title_area, title_height, target_height
+        root,
+        width,
+        preferred,
+        title_area,
+        title_height,
+        target_height,
+        preferred_areas,
+        total_preferred_area,
     )
     if rank is None:
-        return root, None, None
+        return root, None, None, True
 
-    for _ in range(2):
+    converged = False
+    for _ in range(max_passes):
         best_root = root
         best_rank = rank
         best_rectangles = rectangles
@@ -410,17 +514,20 @@ def _bric_improve(root, width, preferred, title_area, title_height, target_heigh
                 title_area,
                 title_height,
                 target_height,
+                preferred_areas,
+                total_preferred_area,
             )
             if candidate_rank is not None and candidate_rank < best_rank:
                 best_root = candidate
                 best_rank = candidate_rank
                 best_rectangles = candidate_rectangles
         if best_root is root:
+            converged = True
             break
         root = best_root
         rank = best_rank
         rectangles = best_rectangles
-    return root, rank, rectangles
+    return root, rank, rectangles, converged
 
 
 def _bric_initial_trees(orders, ratios, preferred, width, photo_height):
@@ -432,6 +539,161 @@ def _bric_initial_trees(orders, ratios, preferred, width, photo_height):
             yield _bric_build_incremental_tree(
                 order, ratios, random.Random(19211 + order_index)
             )
+
+
+def _bric_orders(preferred):
+    ratios = [spec[2] for spec in preferred]
+    orders = [
+        list(range(len(preferred))),
+        sorted(
+            range(len(preferred)),
+            key=lambda index: (
+                -preferred[index][0] * preferred[index][1],
+                index,
+            ),
+        ),
+        sorted(
+            range(len(preferred)),
+            key=lambda index: (ratios[index], index),
+        ),
+        sorted(
+            range(len(preferred)),
+            key=lambda index: (-ratios[index], index),
+        ),
+    ]
+    for offset in range(4):
+        order = list(range(len(preferred)))
+        random.Random(73129 + offset).shuffle(order)
+        orders.append(order)
+    return ratios, orders
+
+
+def _bric_preferred(pics, preferred_pixels, unit_width, keep_aspect):
+    preferred = []
+    for picture, (pixel_width, pixel_height) in zip(pics, preferred_pixels):
+        original_width = picture.orig_w
+        original_height = picture.orig_h
+        if original_width <= 0 or original_height <= 0:
+            raise ValueError('source image dimensions must be positive')
+        if keep_aspect:
+            if picture.type == 1:
+                preferred_scale = unit_width / original_width
+            elif picture.type == 2:
+                preferred_scale = unit_width / original_height
+            else:
+                preferred_scale = (
+                    2 * unit_width / max(original_width, original_height)
+                )
+            preferred_width = original_width * preferred_scale
+            preferred_height = original_height * preferred_scale
+            ratio = original_width / original_height
+        else:
+            preferred_width = pixel_width
+            preferred_height = pixel_height
+            ratio = preferred_width / preferred_height
+        if preferred_width <= 0 or preferred_height <= 0 or ratio <= 0:
+            raise ValueError(
+                'BRIC preferred image dimensions must be positive'
+            )
+        preferred.append((preferred_width, preferred_height, ratio))
+    return preferred
+
+
+def _bric_search(
+    orders,
+    ratios,
+    preferred,
+    width,
+    photo_height,
+    title_area,
+    title_height,
+    target_height,
+    preferred_areas,
+    total_preferred_area,
+    initial_passes=2,
+    refinement_passes=0,
+    refine_top_k=None,
+):
+    best_root = None
+    best_rank = None
+    best_rectangles = None
+    initial_trees = _bric_initial_trees(
+        orders, ratios, preferred, width, photo_height
+    )
+
+    if refine_top_k is None:
+        for root in initial_trees:
+            improved = _bric_improve(
+                root,
+                width,
+                preferred,
+                title_area,
+                title_height,
+                target_height,
+                preferred_areas,
+                total_preferred_area,
+                max_passes=initial_passes,
+            )
+            improved_root, rank, rectangles = improved[:3]
+            if rank is not None and (
+                best_rank is None or rank < best_rank
+            ):
+                best_root = improved_root
+                best_rank = rank
+                best_rectangles = rectangles
+                if rank[0] == 0:
+                    break  # All objective terms are nonnegative.
+        return best_root, best_rank, best_rectangles
+
+    candidates = []
+    for initial_index, root in enumerate(initial_trees):
+        improved_root, rank, rectangles, converged = _bric_improve(
+            root,
+            width,
+            preferred,
+            title_area,
+            title_height,
+            target_height,
+            preferred_areas,
+            total_preferred_area,
+            max_passes=initial_passes,
+        )
+        if rank is None:
+            continue
+        candidates.append(
+            (rank, initial_index, improved_root, rectangles, converged)
+        )
+        if best_rank is None or rank < best_rank:
+            best_root = improved_root
+            best_rank = rank
+            best_rectangles = rectangles
+            if rank[0] == 0:
+                return best_root, best_rank, best_rectangles
+
+    selected = sorted(
+        candidates,
+        key=lambda candidate: (candidate[0], candidate[1]),
+    )[:refine_top_k]
+    for _rank, _initial_index, root, _rectangles, converged in selected:
+        if converged:
+            continue
+        refined = _bric_improve(
+            root,
+            width,
+            preferred,
+            title_area,
+            title_height,
+            target_height,
+            preferred_areas,
+            total_preferred_area,
+            max_passes=refinement_passes,
+        )
+        refined_root, rank, rectangles = refined[:3]
+        if rank is not None and (best_rank is None or rank < best_rank):
+            best_root = refined_root
+            best_rank = rank
+            best_rectangles = rectangles
+    return best_root, best_rank, best_rectangles
 
 
 def _bric_strips(node, horizontal):
@@ -547,8 +809,11 @@ def _bric_shuffle_layout(root, width, height, rectangles, seed, preferred=None):
         return _bric_stagger_score(rects, width, photo_height, preferred)
 
     best_score = score(rectangles, height)
-    for attempt in range(32 if preferred is None else 96):
-        if attempt < 32:
+    attempt_count = _BRIC_SHUFFLE_ATTEMPTS
+    if preferred is not None:
+        attempt_count += _BRIC_STAGGER_REFINEMENT_ATTEMPTS
+    for attempt in range(attempt_count):
+        if attempt < _BRIC_SHUFFLE_ATTEMPTS:
             tree = _bric_rearrange(root, rng)
         else:
             # Refine one subtree while retaining the other staggered cuts.
@@ -619,73 +884,30 @@ def BRIC_method(
         reserved_area=title_area,
     )
 
-    preferred = []
-    for picture, (pixel_width, pixel_height) in zip(pics, preferred_pixels):
-        original_width = picture.orig_w
-        original_height = picture.orig_h
-        if original_width <= 0 or original_height <= 0:
-            raise ValueError('source image dimensions must be positive')
-        if keep_aspect:
-            if picture.type == 1:
-                preferred_scale = unit_width / original_width
-            elif picture.type == 2:
-                preferred_scale = unit_width / original_height
-            else:
-                preferred_scale = (
-                    2 * unit_width / max(original_width, original_height)
-                )
-            preferred_width = original_width * preferred_scale
-            preferred_height = original_height * preferred_scale
-            ratio = original_width / original_height
-        else:
-            preferred_width = pixel_width
-            preferred_height = pixel_height
-            ratio = preferred_width / preferred_height
-        if preferred_width <= 0 or preferred_height <= 0 or ratio <= 0:
-            raise ValueError(
-                'BRIC preferred image dimensions must be positive'
-            )
-        preferred.append((preferred_width, preferred_height, ratio))
+    preferred = _bric_preferred(
+        pics, preferred_pixels, unit_width, keep_aspect
+    )
 
-    ratios = [spec[2] for spec in preferred]
-    orders = [
-        list(range(len(pics))),
-        sorted(
-            range(len(pics)),
-            key=lambda index: (
-                -preferred[index][0] * preferred[index][1],
-                index,
-            ),
-        ),
-        sorted(
-            range(len(pics)),
-            key=lambda index: (ratios[index], index),
-        ),
-        sorted(
-            range(len(pics)),
-            key=lambda index: (-ratios[index], index),
-        ),
-    ]
-    for offset in range(4):
-        order = list(range(len(pics)))
-        random.Random(73129 + offset).shuffle(order)
-        orders.append(order)
+    ratios, orders = _bric_orders(preferred)
+    preferred_areas, total_preferred_area = _bric_preferred_areas(
+        preferred
+    )
 
     # Use the nominal area before pixel rounding, including the fixed title.
     target_height = ((W ** 2 - title_area) * (1 - area_tol) + title_area) / W
-    best_rank = None
-    best_rectangles = None
     photo_height = max(1, target_height - title_height)
-    for root in _bric_initial_trees(orders, ratios, preferred, W, photo_height):
-        improved_root, rank, rectangles = _bric_improve(
-            root, W, preferred, title_area, title_height, target_height
-        )
-        if rank is not None and (best_rank is None or rank < best_rank):
-            best_root = improved_root
-            best_rank = rank
-            best_rectangles = rectangles
-            if rank[0] == 0:
-                break  # All score terms are nonnegative.
+    best_root, best_rank, best_rectangles = _bric_search(
+        orders,
+        ratios,
+        preferred,
+        W,
+        photo_height,
+        title_area,
+        title_height,
+        target_height,
+        preferred_areas,
+        total_preferred_area,
+    )
 
     if best_rectangles is None:
         raise ValueError(
